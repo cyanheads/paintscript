@@ -369,16 +369,18 @@ export class RunSession {
   private diff(args: unknown[]): DiffResult {
     const where = 'diff()';
     const ref = this.reference(where);
-    const rect = args[0] == null ? this.whole() : this.region(args[0], where);
-    const o = options(args[1], where, ['cell'], 'invalid_options');
+    const [regionArg, optsArg] = splitRegionAndOptions(args);
+    const rect = regionArg == null ? this.whole() : this.region(regionArg, where);
+    const o = options(optsArg, where, ['cell'], 'invalid_options');
     const cell = optNumber(o, 'cell', where, 4, 4096, 'invalid_options');
     return ref.diff(this.env.canvas, rect, Math.round(cell ?? DEFAULT_DIFF_CELL));
   }
 
   private show(args: unknown[]): void {
     const where = 'show()';
-    const rect = args[0] == null ? undefined : this.region(args[0], where);
-    const view = readViewOptions(args[1], where, MAX_SHOW_SIDE);
+    const [regionArg, optsArg] = splitRegionAndOptions(args);
+    const rect = regionArg == null ? undefined : this.region(regionArg, where);
+    const view = readViewOptions(optsArg, where, MAX_SHOW_SIDE);
     if (this.viewCalls++ >= this.env.limits.views) {
       this.viewsDropped++;
       return;
@@ -552,6 +554,23 @@ export class RunSession {
   private touch(r: PixelRect) {
     this.touched = unionRect(this.touched, r);
   }
+}
+
+/**
+ * For `show(region?, options?)` and `diff(region?, options?)`, read a lone first object
+ * carrying none of `x`, `y`, `w`, `h` as `options` over the whole canvas.
+ */
+function splitRegionAndOptions(args: readonly unknown[]): [unknown, unknown] {
+  const first = args[0];
+  if (
+    args[1] == null &&
+    first != null &&
+    typeof first === 'object' &&
+    !Array.isArray(first) &&
+    !REGION_KEYS.some((k) => k in first)
+  )
+    return [undefined, first];
+  return [first, args[1]];
 }
 
 /** Arguments as the prelude sends them; a script that replaced the JSON globals gets an error, not the host. */

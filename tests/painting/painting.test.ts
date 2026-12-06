@@ -184,6 +184,41 @@ describe('Painting.run', () => {
     expect(r.views[0]!.image.rgb).not.toEqual(p.view().image.rgb);
   });
 
+  it('accepts options as the first argument to show() and diff() without a region', async () => {
+    const p = await make();
+    const r = p.run(
+      "show({ mode: 'value', maxSide: 40 }); show(null, { mode: 'wet', maxSide: 40 });",
+    );
+    expect(r.status).toBe('completed');
+    expect(r.views).toHaveLength(2);
+    expect(r.views[0]).toMatchObject({ mode: 'value', region: { x: 0, y: 0, w: 160, h: 100 } });
+    expect(r.views[1]).toMatchObject({ mode: 'wet', region: { x: 0, y: 0, w: 160, h: 100 } });
+  });
+
+  it('enlarges a small region in whole-pixel blocks with zoom, still capped by maxSide', async () => {
+    const p = await make({ texture: 'smooth' });
+    p.run(
+      "stroke({ path: [[20, 20], [60, 20]], brush: { type: 'flat', width: 10 }, color: '#b8452b' });",
+    );
+    const v = p.view({ region: { x: 10, y: 10, w: 30, h: 20 }, zoom: 4 });
+    expect(v.scale).toBe(4);
+    expect([v.image.width, v.image.height]).toEqual([120, 80]);
+    // each canvas pixel repeats identically across its 4×4 block
+    const atPx = (x: number, y: number) => {
+      const o = (y * v.image.width + x) * 3;
+      return [v.image.rgb[o], v.image.rgb[o + 1], v.image.rgb[o + 2]];
+    };
+    expect(atPx(0, 0)).toEqual(atPx(3, 3));
+    expect(atPx(40, 40)).toEqual(atPx(43, 43));
+    // maxSide caps the effective integer zoom
+    const capped = p.view({ region: { x: 10, y: 10, w: 30, h: 20 }, zoom: 10, maxSide: 100 });
+    expect(capped.scale).toBe(3);
+    expect([capped.image.width, capped.image.height]).toEqual([90, 60]);
+    // works from show() too
+    const r = p.run('show({ x: 10, y: 10, w: 20, h: 20 }, { zoom: 5 });');
+    expect(r.views[0]).toMatchObject({ scale: 5, image: { width: 100, height: 100 } });
+  });
+
   it('keeps log lines up to the byte cap and says when it dropped more', async () => {
     const p = await make({ limits: { logBytes: 20 } });
     const r = p.run("log('one', { a: 1 }); console.log('two'); log('x'.repeat(30));");
@@ -296,7 +331,9 @@ describe('Painting.view, at, and image', () => {
       () => p.view({ maxSide: 8 }),
       () => p.view({ grid: 1e-9 }),
       () => p.view({ mode: 'xray' as never }),
-      () => p.view({ zoom: 2 } as never),
+      () => p.view({ zoom: 0 }),
+      () => p.view({ zoom: 1.5 }),
+      () => p.view({ scale: 2 } as never),
       () => p.at(Number.NaN, 0),
       () => p.image('gloss' as never),
     ];
@@ -381,7 +418,7 @@ describe('Painting with a reference', () => {
     expect(p.reference).toMatchObject({ width: 80, height: 50, fit: 'cover' });
     expect(p.reference!.sha256).toMatch(/^[0-9a-f]{64}$/);
     const r = p.run(
-      "const c = ref.at(20, 50); const e = ref.edge(80, 50); const before = diff().mean; stroke({ path: [[5, 50], [75, 50]], brush: { type: 'flat', width: 40 }, color: c, load: 1 }); log(c.hex, Math.abs(e.angle).toFixed(2), before > diff().mean);",
+      "const c = ref.at(20, 50); const e = ref.edge(80, 50); const before = diff({ cell: 16 }).mean; stroke({ path: [[5, 50], [75, 50]], brush: { type: 'flat', width: 40 }, color: c, load: 1 }); log(c.hex, Math.abs(e.angle).toFixed(2), before > diff().mean);",
     );
     expect(r.status).toBe('completed');
     const [hex, angle, closer] = r.log.trim().split(' ');

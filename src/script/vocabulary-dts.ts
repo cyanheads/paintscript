@@ -73,7 +73,7 @@ interface StrokeOptions {
   path: Array<[number, number] | [number, number, number]>;
   /** A brush name defined with brush(), or a spec inline. */
   brush: string | BrushSpec;
-  /** Paint on the brush. Absent: a clean brush that only moves wet paint. */
+  /** Paint on the brush. Absent: a clean brush that moves wet paint (or clear medium when \`paint: 'medium'\`). */
   color?: ColorInput;
   /** Default 'opaque'. */
   paint?: PaintKind;
@@ -148,15 +148,35 @@ declare const ref: null | {
   edge(x: number, y: number): { angle: number; strength: number } | null;
 };
 
-/** How far the painting's color is from the reference (OKLab distance), overall and in the worst cells. Needs a reference. */
-declare function diff(region?: Region, options?: { /** Cell side in px, 4–4096. Default 32. */ cell?: number }): {
+interface DiffOptions {
+  /** Cell side in px, 4–4096. Default 32. */
+  cell?: number;
+}
+
+interface DiffResult {
   mean: number;
   worst: Array<Region & { distance: number }>;
   region: Region;
   cell: number;
   samples: number;
   stride: number;
-};
+}
+
+/** How far the painting's color is from the reference (OKLab distance), overall and in the worst cells. Needs a reference. */
+declare function diff(options?: DiffOptions): DiffResult;
+declare function diff(region: Region | null | undefined, options?: DiffOptions): DiffResult;
+
+interface ShowOptions {
+  mode?: 'color' | 'squint' | 'value' | 'relief' | 'wet';
+  /** Cap on the image's longest side, 16–4096 px. Default 1024. */
+  maxSide?: number;
+  /** Whole-number enlargement factor (≥ 1): each canvas pixel draws as a zoom × zoom block, still capped by maxSide. Default 1. */
+  zoom?: number;
+  /** Default: the painting's surface. */
+  surface?: 'matte' | 'satin' | 'varnish';
+  /** Grid lines every this many canvas px; every fifth is stronger. */
+  grid?: number;
+}
 
 /**
  * Add a view of a region (default: the whole canvas) to the run's result, as it looks
@@ -164,15 +184,8 @@ declare function diff(region?: Region, options?: { /** Cell side in px, 4–4096
  * value: lightness only; relief: the paint's surface in grey; wet: where paint is
  * still wet. At most 4 views per run; more are dropped and counted.
  */
-declare function show(region?: Region, options?: {
-  mode?: 'color' | 'squint' | 'value' | 'relief' | 'wet';
-  /** Cap on the image's longest side, 16–4096 px; a view shrinks to fit but never enlarges past canvas size. Default 1024. */
-  maxSide?: number;
-  /** Default: the painting's surface. */
-  surface?: 'matte' | 'satin' | 'varnish';
-  /** Grid lines every this many canvas px; every fifth is stronger. */
-  grid?: number;
-}): void;
+declare function show(options?: ShowOptions): void;
+declare function show(region: Region | null | undefined, options?: ShowOptions): void;
 
 /** Add a line of text to the run's result (values joined by spaces; objects as JSON). console.log is the same. */
 declare function log(...values: unknown[]): void;

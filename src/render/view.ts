@@ -5,7 +5,7 @@
  * @module render/view
  */
 
-import { optEnum, options, optNumber } from '../arguments.js';
+import { fail, optEnum, options, optNumber, shown } from '../arguments.js';
 import type { Canvas, PixelRect } from '../canvas/canvas.js';
 import { linearRgbToOklab, oklabToLinearRgb } from '../color/oklab.js';
 import { linearToByte } from '../color/srgb.js';
@@ -36,6 +36,8 @@ export interface ViewOptions {
   region?: Region;
   /** Default: the painting's surface. */
   surface?: Surface;
+  /** Whole-number enlargement factor (≥ 1); each canvas pixel draws as a `zoom` × `zoom` block, still capped by `maxSide`. Default 1. */
+  zoom?: number;
 }
 
 /** A rendered view. Output pixel (u, v) shows canvas pixel (region.x + u / scale, region.y + v / scale). */
@@ -43,7 +45,7 @@ export interface View {
   image: RgbImage;
   mode: ViewMode;
   region: Region;
-  /** Output px per canvas px (≤ 1). */
+  /** Output px per canvas px (≤ 1 unless `zoom` is above 1). */
   scale: number;
 }
 
@@ -67,7 +69,7 @@ export function regionToRect(r: Region): PixelRect {
   return { x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h };
 }
 
-const VIEW_KEYS = ['grid', 'maxSide', 'mode', 'surface'] as const;
+const VIEW_KEYS = ['grid', 'maxSide', 'mode', 'surface', 'zoom'] as const;
 
 /**
  * Check a view's options other than its region, as a script or a caller gave them.
@@ -84,11 +86,27 @@ export function readViewOptions(
   const maxSide = optNumber(o, 'maxSide', where, 16, maxSideLimit, 'invalid_options');
   // a finer grid than 2 px is a solid tint, and drawing it costs a line per step
   const grid = optNumber(o, 'grid', where, 2, 1e5, 'invalid_options');
+  let zoom: number | undefined;
+  if (o.zoom != null) {
+    if (
+      typeof o.zoom !== 'number' ||
+      !Number.isInteger(o.zoom) ||
+      o.zoom < 1 ||
+      o.zoom > maxSideLimit
+    )
+      fail(
+        'invalid_options',
+        where,
+        `zoom must be a whole number from 1 up (got ${shown(o.zoom)})`,
+      );
+    zoom = o.zoom;
+  }
   return {
     ...(mode && { mode }),
     ...(surface && { surface }),
     ...(maxSide !== undefined && { maxSide: Math.round(maxSide) }),
     ...(grid !== undefined && { grid }),
+    ...(zoom !== undefined && { zoom }),
   };
 }
 
@@ -100,41 +118,67 @@ export function renderView(c: Canvas, opts: ViewOptions & { surface: Surface }):
   const mode = opts.mode ?? 'color';
   const { surface } = opts;
   const region = clipRegion(c, opts.region) ?? { x: 0, y: 0, w: c.width, h: c.height };
-  const scale = Math.min(1, (opts.maxSide ?? 1024) / Math.max(region.w, region.h));
+  const maxSide = opts.maxSide ?? 1024;
+  const zoom = opts.zoom ?? 1;
+  const long = Math.max(region.w, region.h);
+  const scale =
+    zoom > 1 && maxSide >= long
+      ? Math.min(zoom, Math.floor(maxSide / long))
+      : Math.min(1, maxSide / long);
   const ow = Math.max(1, Math.round(region.w * scale));
   const oh = Math.max(1, Math.round(region.h * scale));
-  const fx = region.w / ow;
-  const fy = region.h / oh;
-  // samples per output pixel per axis: enough to average the footprint, capped for speed
-  const n = Math.min(4, Math.max(1, Math.ceil(Math.max(fx, fy))));
   const rgb = new Uint8Array(ow * oh * 3);
   const px = new Float64Array(3);
   const lin = new Float64Array(ow * oh * 3);
-  for (let oy = 0; oy < oh; oy++)
-    for (let ox = 0; ox < ow; ox++) {
-      let ar = 0;
-      let ag = 0;
-      let ab = 0;
-      for (let sy = 0; sy < n; sy++)
-        for (let sx = 0; sx < n; sx++) {
-          const x = Math.min(c.width - 1, region.x + Math.floor((ox + (sx + 0.5) / n) * fx));
-          const y = Math.min(c.height - 1, region.y + Math.floor((oy + (sy + 0.5) / n) * fy));
-          if (mode === 'wet') {
-            const v = c.V[y * c.width + x]!;
-            const t = Math.min(1, v / 0.6) ** 0.7;
-            px[0] = 0.02 + 0.1 * t;
-            px[1] = 0.02 + 0.55 * t;
-            px[2] = 0.03 + 0.85 * t;
-          } else shadePixel(c, x, y, mode === 'relief' ? 'relief' : 'color', surface, px);
-          ar += px[0]!;
-          ag += px[1]!;
-          ab += px[2]!;
+  const sampleAt = (x: number, y: number) => {
+    if (mode === 'wet') {
+      const v = c.V[y * c.width + x]!;
+      const t = Math.min(1, v / 0.6) ** 0.7;
+      px[0] = 0.02 + 0.1 * t;
+      px[1] = 0.02 + 0.55 * t;
+      px[2] = 0.03 + 0.85 * t;
+    } else shadePixel(c, x, y, mode === 'relief' ? 'relief' : 'color', surface, px);
+  };
+  if (scale > 1) {
+    // exact scale × scale blocks per canvas pixel, no interpolation
+    for (let ry = 0; ry < region.h; ry++)
+      for (let rx = 0; rx < region.w; rx++) {
+        sampleAt(region.x + rx, region.y + ry);
+        for (let dy = 0; dy < scale; dy++) {
+          const row = ((ry * scale + dy) * ow + rx * scale) * 3;
+          for (let dx = 0; dx < scale; dx++) {
+            const o = row + dx * 3;
+            lin[o] = px[0]!;
+            lin[o + 1] = px[1]!;
+            lin[o + 2] = px[2]!;
+          }
         }
-      const o = (oy * ow + ox) * 3;
-      lin[o] = ar / (n * n);
-      lin[o + 1] = ag / (n * n);
-      lin[o + 2] = ab / (n * n);
-    }
+      }
+  } else {
+    const fx = region.w / ow;
+    const fy = region.h / oh;
+    // samples per output pixel per axis: enough to average the footprint, capped for speed
+    const n = Math.min(4, Math.max(1, Math.ceil(Math.max(fx, fy))));
+    for (let oy = 0; oy < oh; oy++)
+      for (let ox = 0; ox < ow; ox++) {
+        let ar = 0;
+        let ag = 0;
+        let ab = 0;
+        for (let sy = 0; sy < n; sy++)
+          for (let sx = 0; sx < n; sx++) {
+            const x = Math.min(c.width - 1, region.x + Math.floor((ox + (sx + 0.5) / n) * fx));
+            const y = Math.min(c.height - 1, region.y + Math.floor((oy + (sy + 0.5) / n) * fy));
+            sampleAt(x, y);
+            ar += px[0]!;
+            ag += px[1]!;
+            ab += px[2]!;
+          }
+        const o = (oy * ow + ox) * 3;
+        lin[o] = ar / (n * n);
+        lin[o + 1] = ag / (n * n);
+        lin[o + 2] = ab / (n * n);
+      }
+  }
   if (mode === 'squint') squint(lin, ow, oh);
   for (let p = 0; p < ow * oh; p++) {
     let r = lin[p * 3]!;
