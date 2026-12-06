@@ -51,8 +51,22 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** Encode an 8-bit RGB image as PNG bytes. */
+/** Encode an 8-bit RGB image as PNG bytes. Throws `invalid_image` if the image dimensions or buffer do not match. */
 export function encodePng(image: RgbImage): Uint8Array {
+  if (
+    image == null ||
+    typeof image !== 'object' ||
+    !Number.isInteger(image.width) ||
+    !Number.isInteger(image.height) ||
+    image.width < 1 ||
+    image.height < 1 ||
+    !(image.rgb instanceof Uint8Array) ||
+    image.rgb.length !== image.width * image.height * 3
+  )
+    throw new PaintscriptError(
+      'invalid_image',
+      'encodePng() expects { width, height, rgb } with positive integer dimensions and rgb a Uint8Array of width × height × 3 bytes.',
+    );
   const { width: w, height: h, rgb } = image;
   const stride = w * 3 + 1;
   const raw = new Uint8Array(stride * h);
@@ -96,10 +110,13 @@ export function decodePng(bytes: Uint8Array): RgbImage {
     const data = bytes.subarray(o + 8, o + 8 + len);
     if (data.length !== len) throw invalidImage(`truncated ${type} chunk`);
     if (type === 'IHDR') {
+      if (len !== 13) throw invalidImage('malformed IHDR chunk');
       width = dv.getUint32(o + 8);
       height = dv.getUint32(o + 12);
       depth = data[8]!;
       colorType = data[9]!;
+      if (data[10] !== 0 || data[11] !== 0)
+        throw invalidImage('unsupported compression or filter method');
       if (data[12] !== 0)
         throw invalidImage('interlaced PNGs are not supported; save it without interlacing');
     } else if (type === 'PLTE') palette = data;

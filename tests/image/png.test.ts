@@ -34,6 +34,28 @@ describe('PNG', () => {
     );
   });
 
+  it('rejects malformed IHDR chunks and invalid encodePng inputs with invalid_image', () => {
+    const zeroIhdr = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0, 73, 72, 68, 82, 0, 0, 0, 0,
+    ]);
+    expect(() => decodePng(zeroIhdr)).toThrow(expect.objectContaining({ code: 'invalid_image' }));
+    const shortIhdr = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 4, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 0,
+    ]);
+    expect(() => decodePng(shortIhdr)).toThrow(
+      expect.objectContaining({
+        code: 'invalid_image',
+        message: expect.stringMatching(/malformed IHDR/),
+      }),
+    );
+    expect(() => encodePng({ width: 10, height: 10, rgb: new Uint8Array(5) })).toThrow(
+      expect.objectContaining({ code: 'invalid_image' }),
+    );
+    expect(() => encodePng({ width: 0, height: 10, rgb: new Uint8Array(0) })).toThrow(
+      expect.objectContaining({ code: 'invalid_image' }),
+    );
+  });
+
   it('never inflates past what the header describes', () => {
     const png = encodePng({ width: 400, height: 400, rgb: new Uint8Array(400 * 400 * 3) });
     expect(() => decodePng(withSize(png, 2, 2))).toThrow(

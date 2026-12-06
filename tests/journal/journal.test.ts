@@ -118,6 +118,10 @@ describe('journal', () => {
     await expect(replayJournal(journal, { reference: grey(80, 50, 141) })).rejects.toMatchObject({
       code: 'reference_mismatch',
     });
+    // swapped dimensions with identical RGB bytes (same sha256) must still be rejected
+    await expect(replayJournal(journal, { reference: grey(50, 80, 140) })).rejects.toMatchObject({
+      code: 'reference_mismatch',
+    });
     await expect(replayJournal(journal, { reference: ref })).resolves.toBeInstanceOf(Painting);
     await expect(
       replayJournal(journalOf(await painted()), { reference: ref }),

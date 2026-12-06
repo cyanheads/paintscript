@@ -726,7 +726,8 @@ function invalid(message: string): never {
   throw new PaintscriptError('invalid_options', message);
 }
 
-function checkImage(img: RgbImage) {
+/** Check that an `RgbImage` carries valid positive dimensions and an `rgb` buffer matching `width × height × 3`. */
+export function checkImage(img: RgbImage): void {
   if (
     !Number.isInteger(img.width) ||
     !Number.isInteger(img.height) ||
@@ -766,7 +767,8 @@ function canvasSize(o: PaintingOptions, img: RgbImage | undefined) {
   return { width, height };
 }
 
-async function sha256(bytes: Uint8Array): Promise<string> {
+/** SHA-256 digest of a byte buffer as lowercase hex. */
+export async function sha256(bytes: Uint8Array): Promise<string> {
   // slice: digest takes bytes backed by a plain ArrayBuffer
   const digest = await crypto.subtle.digest('SHA-256', bytes.slice());
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');

@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { TEXTURES } from '../canvas/canvas.js';
 import { NB } from '../color/spectrum.js';
 import { PaintscriptError } from '../errors.js';
-import { Painting, type PaintingLimits } from '../painting/painting.js';
+import { checkImage, Painting, type PaintingLimits, sha256 } from '../painting/painting.js';
 import { REFERENCE_FITS } from '../reference/reference.js';
 import { type RgbImage, SURFACES } from '../render/render.js';
 import { VERSION } from '../version.js';
@@ -130,7 +130,19 @@ export async function openJournal(
       'reference_mismatch',
       'This journal was painted without a reference image; replay it without one.',
     );
-  const painting = await Painting.create({
+  if (h.reference && image) {
+    checkImage(image);
+    if (
+      image.width !== h.reference.width ||
+      image.height !== h.reference.height ||
+      (await sha256(image.rgb)) !== h.reference.sha256
+    )
+      throw new PaintscriptError(
+        'reference_mismatch',
+        `The reference image given (${image.width}×${image.height}) is not the ${h.reference.width}×${h.reference.height} image this journal was painted against (sha256 ${h.reference.sha256}).`,
+      );
+  }
+  return Painting.create({
     width: h.width,
     height: h.height,
     ground: { bands: h.ground.bands },
@@ -141,12 +153,6 @@ export async function openJournal(
     ...(options.limits && { limits: options.limits }),
     ...(h.reference && image && { reference: { image, fit: h.reference.fit } }),
   });
-  if (h.reference && painting.reference?.sha256 !== h.reference.sha256)
-    throw new PaintscriptError(
-      'reference_mismatch',
-      `The reference image given is not the one this journal was painted against (sha256 ${h.reference.sha256}).`,
-    );
-  return painting;
 }
 
 /**
