@@ -34,6 +34,7 @@ Usage:
 
 run: each script file is one passage, run in order on one canvas.
   --out <file>         PNG of the finished painting (required)
+  --from <file>        continue from an existing journal instead of a blank canvas
   --journal <file>     write the journal (JSON Lines) that replays the painting
   --timelapse <file>   write a timelapse GIF of the painting being made
   --views <dir>        save each script's show() views there as PNG
@@ -130,6 +131,7 @@ function parse(argv: readonly string[]) {
     strict: true,
     options: {
       out: { type: 'string' },
+      from: { type: 'string' },
       journal: { type: 'string' },
       timelapse: { type: 'string' },
       views: { type: 'string' },
@@ -149,25 +151,54 @@ function parse(argv: readonly string[]) {
 
 type Values = ReturnType<typeof parse>['values'];
 
+const FROM_CONFLICT_FLAGS = [
+  'width',
+  'height',
+  'ground',
+  'texture',
+  'surface',
+  'seed',
+  'fit',
+] as const;
+
 async function runCommand(files: string[], v: Values, io: CliIo): Promise<number> {
   if (!files.length) return usage(io, 'run needs at least one script file');
   if (!v.out) return usage(io, 'run needs --out <painting.png>');
   const reference = v.reference ? decodePng(await readFile(v.reference)) : undefined;
-  const painting = await Painting.create({
-    ...(v.width !== undefined && { width: integer('width', v.width) }),
-    ...(v.height !== undefined && { height: integer('height', v.height) }),
-    ...(v.ground !== undefined && { ground: v.ground }),
-    ...(v.texture !== undefined && { texture: oneOf('texture', v.texture, TEXTURES) }),
-    ...(v.surface !== undefined && { surface: oneOf('surface', v.surface, SURFACES) }),
-    ...(v.seed !== undefined && { seed: integer('seed', v.seed) }),
-    ...(reference && {
-      reference: {
-        image: reference,
-        ...(v.fit !== undefined && { fit: oneOf('fit', v.fit, REFERENCE_FITS) }),
-      },
-    }),
-  });
-  io.out(`canvas ${painting.width}×${painting.height}, seed ${painting.seed}\n`);
+  let painting: Painting;
+  if (v.from !== undefined) {
+    for (const flag of FROM_CONFLICT_FLAGS)
+      if (v[flag] !== undefined)
+        return usage(io, `--${flag} cannot be used with --from (the journal sets canvas options)`);
+    const base = parseJournal(await readFile(v.from, 'utf8'));
+    if (base.header.engine !== VERSION)
+      io.err(
+        `paintscript: this journal was painted by engine ${base.header.engine}; replaying under ${VERSION} may not match\n`,
+      );
+    painting = await replayJournal(base, {
+      limits: REPLAY_LIMITS,
+      ...(reference && { reference }),
+    });
+    io.out(
+      `resumed ${v.from} (${base.runs.length} runs, canvas ${painting.width}×${painting.height}, seed ${painting.seed})\n`,
+    );
+  } else {
+    painting = await Painting.create({
+      ...(v.width !== undefined && { width: integer('width', v.width) }),
+      ...(v.height !== undefined && { height: integer('height', v.height) }),
+      ...(v.ground !== undefined && { ground: v.ground }),
+      ...(v.texture !== undefined && { texture: oneOf('texture', v.texture, TEXTURES) }),
+      ...(v.surface !== undefined && { surface: oneOf('surface', v.surface, SURFACES) }),
+      ...(v.seed !== undefined && { seed: integer('seed', v.seed) }),
+      ...(reference && {
+        reference: {
+          image: reference,
+          ...(v.fit !== undefined && { fit: oneOf('fit', v.fit, REFERENCE_FITS) }),
+        },
+      }),
+    });
+    io.out(`canvas ${painting.width}×${painting.height}, seed ${painting.seed}\n`);
+  }
   for (const file of files) {
     const result = painting.run(await readFile(file, 'utf8'), {
       label: basename(file),

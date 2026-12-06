@@ -76,6 +76,53 @@ describe('paintscript', () => {
     const replay = await cli('replay', f('j.jsonl'), '--out', f('q.png'));
     expect(replay.code).toBe(0);
     expect(await readFile(f('q.png'))).toEqual(await readFile(f('p.png')));
+
+    // continue from an existing journal with --from
+    const part = await cli(
+      'run',
+      f('a.js'),
+      '--out',
+      f('a.png'),
+      '--journal',
+      f('a.jsonl'),
+      '--width',
+      '120',
+      '--height',
+      '80',
+      '--seed',
+      '9',
+      '--texture',
+      'smooth',
+      '--surface',
+      'matte',
+    );
+    expect(part.code).toBe(0);
+    const resumed = await cli(
+      'run',
+      f('b.js'),
+      '--from',
+      f('a.jsonl'),
+      '--out',
+      f('resumed.png'),
+      '--journal',
+      f('resumed.jsonl'),
+    );
+    expect(resumed.code).toBe(0);
+    expect(resumed.out).toContain('resumed ');
+    expect(await readFile(f('resumed.png'))).toEqual(await readFile(f('p.png')));
+    expect(parseJournal(await readFile(f('resumed.jsonl'), 'utf8')).runs).toHaveLength(2);
+    const conflict = await cli(
+      'run',
+      f('b.js'),
+      '--from',
+      f('a.jsonl'),
+      '--out',
+      f('resumed.png'),
+      '--width',
+      '200',
+    );
+    expect(conflict.code).toBe(2);
+    expect(conflict.err).toContain('--width cannot be used with --from');
   });
 
   it('saves show() views with --views, and says so when they are not saved', async () => {
