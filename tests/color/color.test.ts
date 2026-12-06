@@ -29,7 +29,7 @@ describe('toSpectrum', () => {
   });
 
   it('rejects what is not a color with invalid_color', () => {
-    for (const bad of ['red', '#12345', { r: 1, g: 0 }, { bands: [1, 2] }, 42, null]) {
+    for (const bad of ['red', '#12345', { r: 1, g: 0 }, { bands: [1, 2] }, 42, null, { r: 220, g: 120, b: 40 }, { l: 80, a: 10, b: 20 }, { r: 0.5, g: 0.2, b: 0.1, a: 0.3 }, { r: -0.1, g: 0.2, b: 0.1 }]) {
       expect(() => toSpectrum(bad)).toThrow(PaintscriptError);
       try {
         toSpectrum(bad);

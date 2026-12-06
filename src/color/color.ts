@@ -6,6 +6,7 @@
  */
 
 import { PaintscriptError } from '../errors.js';
+import { SLACK } from '../arguments.js';
 import { linearRgbToOklab, oklabToLinearRgb } from './oklab.js';
 import {
   bytesToSpectrum,
@@ -74,9 +75,31 @@ export function toSpectrum(input: unknown, label = 'color'): Float32Array {
       throw invalidColor(label, 'bands must be 8 finite numbers');
     }
     if (finite(o.r) && finite(o.g) && finite(o.b)) {
+      for (const k of Object.keys(o)) {
+        if (k !== 'r' && k !== 'g' && k !== 'b') {
+          throw invalidColor(label, `unrecognized key "${k}"`);
+        }
+      }
+      for (const [k, v] of [
+        ['r', o.r],
+        ['g', o.g],
+        ['b', o.b],
+      ] as const) {
+        if (v < -SLACK || v > 1 + SLACK) {
+          throw invalidColor(label, `${k} must be a number from 0 to 1`);
+        }
+      }
       return linearRgbToSpectrum(toLinear(o.r), toLinear(o.g), toLinear(o.b));
     }
     if (finite(o.l) && finite(o.a) && finite(o.b)) {
+      for (const k of Object.keys(o)) {
+        if (k !== 'l' && k !== 'a' && k !== 'b') {
+          throw invalidColor(label, `unrecognized key "${k}"`);
+        }
+      }
+      if (o.l < -SLACK || o.l > 1 + SLACK) {
+        throw invalidColor(label, 'l must be a number from 0 to 1');
+      }
       const [r, g, b] = oklabToLinearRgb(o.l, o.a, o.b);
       return linearRgbToSpectrum(r, g, b);
     }
