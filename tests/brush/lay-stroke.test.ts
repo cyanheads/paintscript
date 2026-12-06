@@ -185,8 +185,8 @@ describe('layStroke', () => {
   });
 
   it('skips across the weave with low contact, more than at full contact', () => {
-    const gaps = (contact: number) => {
-      const c = fresh(3, 'coarse_weave');
+    const gaps = (texture: Texture, contact: number) => {
+      const c = fresh(3, texture);
       return layStroke(c, {
         path: [
           [10, 50],
@@ -197,7 +197,174 @@ describe('layStroke', () => {
         contact,
       }).gaps;
     };
-    expect(gaps(0.3)).toBeGreaterThan(gaps(1) + 0.15);
+    expect(gaps('coarse_weave', 0.3)).toBeGreaterThan(gaps('coarse_weave', 1) + 0.15);
+    expect(gaps('paper', 0.3)).toBeGreaterThan(gaps('paper', 1) + 0.15);
+  });
+
+  it('varies weave thread height irregularly instead of repeating an exact checkerboard', () => {
+    const c = fresh(7, 'coarse_weave');
+    // across a 10 px nominal period, identical offsets should not repeat identically
+    let diffs = 0;
+    for (let x = 20; x < 180; x += 10)
+      if (Math.abs(c.weave[50 * W + x]! - c.weave[50 * W + x + 10]!) > 0.015) diffs++;
+    expect(diffs).toBeGreaterThan(5);
+  });
+
+  it('rounds start and lift ends on round, soft, and filbert while keeping flat square', () => {
+    const ink = toSpectrum('#1b2a44');
+    const colHeight = (c: Canvas, x: number, y: number) => {
+      let n = 0;
+      for (let d = -35; d <= 35; d++) if (painted(c, x, y + d)) n++;
+      return n;
+    };
+    for (const type of ['round', 'soft', 'filbert'] as const) {
+      const c = new Canvas(240, 120, toSpectrum('#808080'), 7, 'smooth');
+      const pxPainted = (x: number, y: number) => c.V[y * 240 + x]! > 0.004;
+      const col = (x: number) => {
+        let n = 0;
+        for (let d = -45; d <= 45; d++) if (pxPainted(x, 60 + d)) n++;
+        return n;
+      };
+      layStroke(c, {
+        path: [
+          [40, 60],
+          [200, 60],
+        ],
+        brush: { type, width: 60, streak: 0 },
+        color: ink,
+      });
+      const mid = col(120);
+      expect(col(40)).toBeLessThan(mid * 0.55);
+      expect(col(200)).toBeLessThan(mid * 0.55);
+    }
+    const flat = fresh(7, 'smooth');
+    layStroke(flat, {
+      path: [
+        [30, 50],
+        [170, 50],
+      ],
+      brush: { type: 'flat', width: 40, streak: 0 },
+      color: ink,
+    });
+    expect(colHeight(flat, 30, 50)).toBeGreaterThan(colHeight(flat, 100, 50) * 0.9);
+  });
+
+  it('fades a soft brush rim smoothly to zero cover without a hard step', () => {
+    const c = new Canvas(300, 200, toSpectrum('#d9d3c4'), 7, 'smooth');
+    const ink = toSpectrum('#1b2a44');
+    const inkLab = describeSpectrum(ink).oklab;
+    const gLab = describeSpectrum(toSpectrum('#d9d3c4')).oklab;
+    const dist = (a: typeof inkLab, b: typeof inkLab) =>
+      Math.hypot(a.l - b.l, a.a - b.a, a.b - b.b);
+    const baseDist = dist(inkLab, gLab);
+    const R = new Float32Array(NB);
+    const cover = (x: number, y: number) => {
+      const lab = describeSpectrum(c.reflectanceAt(y * 300 + x, R)).oklab;
+      return 1 - dist(lab, inkLab) / baseDist;
+    };
+    layStroke(c, {
+      path: [
+        [40, 100],
+        [260, 100],
+      ],
+      brush: { type: 'soft', width: 60 },
+      color: ink,
+    });
+    // cover falls monotonically near the edge and reaches near-zero before dropping to 0
+    const profile = [16, 18, 20, 22, 24, 26].map((d) => cover(150, 100 + d));
+    for (let i = 1; i < profile.length; i++)
+      expect(profile[i]!).toBeLessThanOrEqual(profile[i - 1]! + 0.01);
+    const lastPositive = profile.findLast((v) => v > 0.005) ?? 0;
+    expect(lastPositive).toBeLessThan(0.1);
+  });
+
+  it('loads clear medium onto dry canvas even when color is omitted', () => {
+    const c = fresh(1, 'smooth');
+    const res = layStroke(c, {
+      path: [
+        [20, 50],
+        [180, 50],
+      ],
+      brush: { type: 'soft', width: 24 },
+      paint: 'medium',
+      load: 0.9,
+    });
+    expect(res.covered).toBeGreaterThan(500);
+    expect(c.V[50 * W + 100]!).toBeGreaterThan(0.1);
+  });
+
+  it('closes outer-bend pinholes on wide curved strokes', () => {
+    const c = new Canvas(300, 300, toSpectrum('#d9d3c4'), 1, 'smooth');
+    layStroke(c, {
+      path: [
+        [60, 240],
+        [150, 80],
+        [240, 240],
+      ],
+      brush: { type: 'soft', width: 100 },
+      color: toSpectrum('#1b2a44'),
+      load: 1,
+    });
+    let holes = 0;
+    for (let y = 50; y < 180; y++)
+      for (let x = 100; x < 200; x++)
+        if (
+          c.V[y * 300 + x] === 0 &&
+          c.V[y * 300 + x - 1]! > 0 &&
+          c.V[y * 300 + x + 1]! > 0 &&
+          c.V[(y - 1) * 300 + x]! > 0 &&
+          c.V[(y + 1) * 300 + x]! > 0
+        )
+          holes++;
+    expect(holes).toBe(0);
+  });
+
+  it('never drops every clump on a narrow splayed brush', () => {
+    const c = fresh(42, 'smooth');
+    for (let i = 0; i < 80; i++) {
+      const res = layStroke(c, {
+        path: [
+          [20, 50],
+          [180, 50],
+        ],
+        brush: { type: 'splayed', width: 5 },
+        color: red,
+      });
+      expect(res.covered).toBeGreaterThan(0);
+    }
+  });
+
+  it('does not overshoot backwards on unevenly spaced spline control points', () => {
+    const c = new Canvas(400, 100, toSpectrum('#d9d3c4'), 1, 'smooth');
+    const res = layStroke(c, {
+      path: [
+        [100, 50],
+        [105, 50],
+        [350, 50],
+      ],
+      brush: { type: 'round', width: 4 },
+      color: red,
+    });
+    expect(res.bbox!.x0).toBeGreaterThanOrEqual(96);
+    expect(res.length).toBeCloseTo(250, 0);
+  });
+
+  it('keeps soft brush reservoir uniform across strands on wide washes', () => {
+    const c = new Canvas(400, 160, toSpectrum('#d9d3c4'), 7, 'smooth');
+    layStroke(c, {
+      path: [
+        [20, 80],
+        [380, 80],
+      ],
+      brush: { type: 'soft', width: 100, reservoir: 0.4 },
+      color: toSpectrum('#2b4f8c'),
+      paint: 'transparent',
+      thinner: 0.6,
+      load: 0.85,
+    });
+    // symmetry across the centerline confirms no per-strand random depletion or moiré
+    for (let d = 4; d <= 24; d += 4)
+      expect(Math.abs(c.V[(80 - d) * 400 + 320]! - c.V[(80 + d) * 400 + 320]!)).toBeLessThan(0.02);
   });
 
   describe('measurements', () => {

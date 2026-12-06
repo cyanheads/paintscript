@@ -14,7 +14,7 @@ import { NB } from '../color/spectrum.js';
 import { paintOf } from '../paint/kubelka-munk.js';
 import { rng } from '../random/rng.js';
 import type { BrushType, StrokeResult, StrokeSpec } from './brush.js';
-import { type PathPoint, resamplePath } from './path.js';
+import { type PathPoint, type PathSample, resamplePath } from './path.js';
 
 /** Hooks around one stroke. */
 export interface LayOptions {
@@ -49,6 +49,16 @@ function widthFactor(type: BrushType, p: number): number {
   if (type === 'filbert') return q >= 0.25 ? 0.7 + 0.3 * q : (q / 0.25) * 0.775;
   if (type === 'knife') return 1;
   return 0.92 + 0.08 * q;
+}
+
+/**
+ * Smooth falloff for a `soft` brush from 1 at the center (`r2 = 0`) to 0 at the rim
+ * (`r2 = 1`), with a steep enough tail that opaque paint fades to zero cover without a
+ * hard step at the outermost pixel.
+ */
+function softProfile(r2: number): number {
+  const t = Math.max(0, 1 - r2);
+  return t * t * Math.sqrt(t);
 }
 
 /** Lay one stroke on the canvas and measure it. */
@@ -120,16 +130,19 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
   /** Picked-up volume within each strand's reservoir. */
   const sP = new Float32Array(N);
   const base = st.color ?? null;
+  // `medium` is clear and colorless, so it loads its reservoir even when `color` is omitted
+  const loaded = base !== null || kind === 'medium';
   const tint = new Float32Array(NB);
   const resLen = 420 * (br.reservoir ?? 1);
   const nClumps = 2 + Math.floor(w / 9);
   const clumpOn = Array.from({ length: nClumps }, () => r() < 0.72);
+  if (!clumpOn.some(Boolean)) clumpOn[Math.floor(r() * nClumps)] = true;
   const clumpOff = Array.from({ length: nClumps }, () => (r() - 0.5) * splay * 0.25 * w);
   for (let s = 0; s < N; s++) {
     const u = (s + 0.5) / N - 0.5;
     const au = Math.abs(2 * u);
     prof[s] = soft
-      ? Math.exp(-au * au * 2.8)
+      ? softProfile(au * au)
       : type === 'round'
         ? Math.sqrt(Math.max(0.05, 1 - au * au))
         : type === 'filbert'
@@ -144,9 +157,10 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
     if (type === 'splayed') act[s] = clumpOn[clump]! ? act[s]! : 0;
     wob[s] = (type === 'splayed' ? clumpOff[clump]! : 0) + (r() - 0.5) * splay * (w / N) * 1.5;
     ph[s] = r() * 6.28;
-    const amt = load * resLen * (w / N) * T0 * (knife ? 0.9 + 0.2 * r() : 0.55 + 0.9 * r());
-    sA[s] = base ? amt : 0;
-    sA0[s] = base ? amt : 0;
+    const amt =
+      load * resLen * (w / N) * T0 * (soft ? 1 : knife ? 0.9 + 0.2 * r() : 0.55 + 0.9 * r());
+    sA[s] = loaded ? amt : 0;
+    sA0[s] = loaded ? amt : 0;
     if (base) {
       const v1 = (r() - 0.5) * 2;
       const v2 = (r() - 0.5) * 2;
@@ -273,11 +287,13 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
     // a lightly loaded brush catches only the tops of the weave; an empty blender never runs dry
     const dryness = Math.max(
       Math.min(1, 1.25 * (1 - contactCap)),
-      base
-        ? Math.max(0, 1 - fill * 1.6, (0.3 - sp) / 0.3, ((0.4 - load) / 0.4) * 0.95)
-        : Math.max(0, (0.3 - sp) / 0.3),
+      loaded
+        ? Math.max(0, 1 - fill * 1.6, soft ? 0 : (0.3 - sp) / 0.3, ((0.4 - load) / 0.4) * 0.95)
+        : Math.max(0, soft ? 0 : (0.3 - sp) / 0.3),
     );
-    const rateDd = thick * Math.min(1.6, sp) * F * fill * rate;
+    // for a soft brush, soften low-sp deposit so opaque paint fades cleanly to zero cover at the rim
+    const spEff = soft ? sp * Math.min(1, sp * 1.4) : Math.min(1.6, sp);
+    const rateDd = thick * spEff * F * fill * rate;
     if (rateDd <= 0) return;
     for (let c = 0; c < 4; c++) {
       const x = ix + (c & 1);
@@ -363,16 +379,18 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
         visit(fx, fy);
         const s = Math.min(N - 1, Math.max(0, Math.floor((u / (2 * Ru) + 0.5) * N)));
         if (!act[s]) continue;
-        const radial = soft ? Math.exp(-rho2 * 2.8) : Math.sqrt(Math.max(0.05, 1 - rho2));
+        const radial = soft ? softProfile(rho2) : Math.sqrt(Math.max(0.05, 1 - rho2));
         const mod = 1 - streak * 0.22 * (1 - Math.sin(kv * f2[s]! + ph2[s]!)) * 0.5;
         touch(fx, fy, s, Math.min(1.6, dabPress) * radial * mod, rate);
       }
     }
   } else {
-    const rate = BASE_VISITS * aoStep;
-    const easeLen = Math.max(2, (type === 'round' ? 0.35 : 0.2) * w);
+    const rounded = !dab && (type === 'round' || type === 'soft' || type === 'filbert');
+    const easeLen = rounded
+      ? Math.min(Ltot * 0.5, Math.max(2, (type === 'filbert' ? 0.36 : 0.45) * w))
+      : Math.max(2, 0.2 * w);
     const end = st.end ?? 'lift';
-    const taperLen = dab
+    const rawTaper = dab
       ? 0
       : end === 'flick'
         ? 1.4 * w
@@ -380,57 +398,125 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
           ? Math.max(3, w)
           : end === 'stop'
             ? 0
-            : 0.45 * w;
-    for (let k = 0; k < pts.length; k++) {
-      const q = pts[k]!;
+            : (type === 'filbert' ? 0.36 : 0.45) * w;
+    const taperLen = rounded && end === 'lift' ? Math.min(Ltot * 0.5, rawTaper) : rawTaper;
+    let stopped = false;
+
+    const pressureAt = (q: PathSample) => {
       const rem = Ltot - q.s;
-      // a flat dab presses in and lifts off; a stroke eases in from first contact
-      let pr = dab
-        ? q.p * (0.6 + 0.4 * Math.sin((Math.PI * q.s) / Math.max(1, Ltot)))
-        : q.p * Math.min(1, 0.55 + (0.45 * q.s) / easeLen);
+      let pr: number;
+      if (dab) {
+        pr = q.p * (0.6 + 0.4 * Math.sin((Math.PI * q.s) / Math.max(1, Ltot)));
+      } else if (rounded) {
+        // round, soft, and filbert strokes touch down on their rounded footprint
+        const startT = Math.min(1, q.s / Math.max(1e-3, easeLen));
+        pr = q.p * Math.sqrt(Math.max(0, 1 - (1 - startT) * (1 - startT)));
+      } else {
+        pr = q.p * Math.min(1, 0.55 + (0.45 * q.s) / easeLen);
+      }
       if (taperLen > 0 && rem < taperLen) {
-        const t = rem / taperLen;
-        pr *= end === 'flick' ? 0.05 + 0.95 * t : end === 'taper' ? t : 0.3 + 0.7 * t;
+        const t = Math.max(0, rem / taperLen);
+        pr *=
+          end === 'flick'
+            ? 0.05 + 0.95 * t
+            : end === 'taper'
+              ? t
+              : rounded
+                ? Math.sqrt(Math.max(0, 1 - (1 - t) * (1 - t)))
+                : 0.3 + 0.7 * t;
       }
       if (end === 'stop' && !dab && rem < 3) pr *= 1.7;
-      const wEff = w * widthFactor(type, pr);
-      if (wEff < 0.05) continue;
-      swept += wEff;
-      if (swept > POLL_PX) {
-        swept = 0;
-        if (opts.shouldStop?.()) break;
-      }
-      const nx = -q.ty;
-      const ny = q.tx;
-      const trem = Math.sin(k * 0.045 + tremor) * 0.6 * streak;
+      return pr;
+    };
+
+    const sweepSlice = (
+      qx: number,
+      qy: number,
+      tx: number,
+      ty: number,
+      pr: number,
+      kPos: number,
+      alongFactor: number,
+      wEff: number,
+    ) => {
+      const nx = -ty;
+      const ny = tx;
+      const trem = Math.sin(kPos * 0.045 + tremor) * 0.6 * streak;
       const half = wEff / 2;
       // ragged edges: each side wanders in and out along the stroke
       const lo =
         -half *
         (1 -
           streak *
-            (0.05 * (0.5 + 0.5 * Math.sin(k * 0.043 + eL)) +
-              0.035 * Math.sin(k * 0.23 + eR) * Math.sin(k * 0.071 + eL)));
+            (0.05 * (0.5 + 0.5 * Math.sin(kPos * 0.043 + eL)) +
+              0.035 * Math.sin(kPos * 0.23 + eR) * Math.sin(kPos * 0.071 + eL)));
       const hi =
         half *
         (1 -
           streak *
-            (0.05 * (0.5 + 0.5 * Math.sin(k * 0.039 + eR)) +
-              0.035 * Math.sin(k * 0.19 + eL) * Math.sin(k * 0.067 + eR)));
-      for (let ao = lo; ao <= hi; ao += aoStep) {
-        visit(q.x + nx * ao, q.y + ny * ao);
-        const uu = ao / wEff + 0.5;
-        const s = Math.min(N - 1, Math.max(0, Math.floor(uu * N)));
+            (0.05 * (0.5 + 0.5 * Math.sin(kPos * 0.039 + eR)) +
+              0.035 * Math.sin(kPos * 0.19 + eL) * Math.sin(kPos * 0.067 + eR)));
+      // align cross-section sampling to an integer multiple of N so every strand gets the same visit count
+      const subAcross = Math.max(1, Math.ceil(wEff / N / aoStep));
+      const sliceStep = wEff / (N * subAcross);
+      const sliceRate = BASE_VISITS * sliceStep * alongFactor;
+      const totalSamples = N * subAcross;
+      for (let j = 0; j < totalSamples; j++) {
+        const ao = -half + (j + 0.5) * sliceStep;
+        if (ao < lo || ao > hi) continue;
+        visit(qx + nx * ao, qy + ny * ao);
+        const uu = (j + 0.5) / totalSamples;
+        const s = Math.floor(j / subAcross);
         if (!act[s]) continue;
         if (type === 'fan' && Math.abs(uu * N - s - 0.5) > 0.22) continue;
         // per-strand load modulation along the stroke; edge strands skip more
         const modRaw =
-          0.78 + 0.15 * Math.sin(k * f1[s]! + ph[s]!) + 0.07 * Math.sin(k * f2[s]! + ph2[s]!);
+          0.78 + 0.15 * Math.sin(kPos * f1[s]! + ph[s]!) + 0.07 * Math.sin(kPos * f2[s]! + ph2[s]!);
         const mod = 1 - streak * (1 - modRaw);
         const edge = Math.abs(2 * uu - 1);
         if (modRaw < 0.6 + 0.35 * edge ** 8 - (1 - streak) * 0.4) continue;
-        const off = ao + wob[s]! + Math.sin(k * 0.06 + ph[s]!) * splay * 0.8 + trem;
-        touch(q.x + nx * off, q.y + ny * off, s, pr * prof[s]! * mod, rate);
+        const off = ao + wob[s]! + Math.sin(kPos * 0.06 + ph[s]!) * splay * 0.8 + trem;
+        touch(qx + nx * off, qy + ny * off, s, pr * prof[s]! * mod, sliceRate);
+      }
+    };
+
+    for (let k = 0; k < pts.length && !stopped; k++) {
+      const q = pts[k]!;
+      const pr = pressureAt(q);
+      const wEff = w * widthFactor(type, pr);
+      const next = k + 1 < pts.length ? pts[k + 1] : undefined;
+      // subdivide sharp bends (to prevent outer-edge pinholes) and the steep start/end curve of rounded caps
+      const dtheta = next ? Math.hypot(next.tx - q.tx, next.ty - q.ty) : 0;
+      const nearRoundedTip = rounded && (q.s < 4 || (end === 'lift' && Ltot - q.s < 4));
+      const bendSub = next ? Math.ceil((1 + (wEff / 2) * dtheta) / 1.1) : 1;
+      const sub = next ? Math.min(32, Math.max(1, bendSub, nearRoundedTip ? 4 : 1)) : 1;
+      const alongFactor = 1 / sub;
+      for (let m = 0; m < sub; m++) {
+        const f = m / sub;
+        const sm =
+          m === 0
+            ? q
+            : {
+                x: q.x + (next!.x - q.x) * f,
+                y: q.y + (next!.y - q.y) * f,
+                p: q.p + (next!.p - q.p) * f,
+                s: q.s + (next!.s - q.s) * f,
+                tx: q.tx + (next!.tx - q.tx) * f,
+                ty: q.ty + (next!.ty - q.ty) * f,
+              };
+        const prm = m === 0 ? pr : pressureAt(sm);
+        const wm = w * widthFactor(type, prm);
+        if (wm < 0.05) continue;
+        swept += wm * alongFactor;
+        if (swept > POLL_PX) {
+          swept = 0;
+          if (opts.shouldStop?.()) {
+            stopped = true;
+            break;
+          }
+        }
+        const tn = m === 0 ? 1 : Math.hypot(sm.tx, sm.ty) || 1;
+        sweepSlice(sm.x, sm.y, sm.tx / tn, sm.ty / tn, prm, k + f, alongFactor, wm);
       }
     }
   }

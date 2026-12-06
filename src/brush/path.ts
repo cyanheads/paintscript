@@ -1,7 +1,7 @@
 /**
- * @fileoverview A stroke's path: a Catmull-Rom spline (or a polyline with `corners`)
- * through the control points, resampled at 1 px arc-length steps with the pressure
- * and unit tangent at each sample.
+ * @fileoverview A stroke's path: a centripetal Catmull-Rom spline (or a polyline with
+ * `corners`) through the control points, resampled at 1 px arc-length steps with the
+ * pressure and unit tangent at each sample.
  * @module brush/path
  */
 
@@ -18,36 +18,80 @@ export interface PathSample {
 /** A control point: `[x, y]` or `[x, y, pressure]`. */
 export type PathPoint = readonly number[];
 
+interface ControlPoint {
+  p: number;
+  x: number;
+  y: number;
+}
+
+/** Linear interpolation of a coordinate from `a` at `ta` to `b` at `tb`, evaluated at `u`. */
+function interp(a: number, b: number, ta: number, tb: number, u: number): number {
+  return ((tb - u) * a + (u - ta) * b) / (tb - ta);
+}
+
+/** Centripetal knot interval (α = 0.5) between two points, floored so knots stay strictly increasing. */
+function knotStep(a: ControlPoint, b: ControlPoint): number {
+  return Math.max(1e-4, Math.hypot(b.x - a.x, b.y - a.y) ** 0.5);
+}
+
 /** Resample a path at 1 px steps. Fewer than 2 samples come back for a path with no length. */
 export function resamplePath(
   path: readonly PathPoint[],
   basePressure: number,
   corners: boolean,
 ): PathSample[] {
-  const P = path.map((q) => ({ x: q[0]!, y: q[1]!, p: q[2] ?? basePressure }));
-  const dense: { p: number; x: number; y: number }[] = [];
+  const P: ControlPoint[] = [];
+  for (const q of path) {
+    const pt: ControlPoint = { x: q[0]!, y: q[1]!, p: q[2] ?? basePressure };
+    const prev = P[P.length - 1];
+    if (prev && prev.x === pt.x && prev.y === pt.y) {
+      prev.p = pt.p;
+      continue;
+    }
+    P.push(pt);
+  }
+  if (P.length < 2) return [];
+  const dense: ControlPoint[] = [];
   for (let i = 0; i < P.length - 1; i++) {
-    const p0 = P[Math.max(0, i - 1)]!;
     const p1 = P[i]!;
     const p2 = P[i + 1]!;
-    const p3 = P[Math.min(P.length - 1, i + 2)]!;
+    const p0: ControlPoint =
+      i > 0 ? P[i - 1]! : { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y, p: p1.p };
+    const p3: ControlPoint =
+      i + 2 < P.length ? P[i + 2]! : { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y, p: p2.p };
     const n = Math.max(2, Math.ceil(Math.hypot(p2.x - p1.x, p2.y - p1.y) * 2));
+    if (corners) {
+      for (let j = 0; j < n; j++) {
+        const t = j / n;
+        dense.push({
+          x: p1.x + (p2.x - p1.x) * t,
+          y: p1.y + (p2.y - p1.y) * t,
+          p: p1.p + (p2.p - p1.p) * t,
+        });
+      }
+      continue;
+    }
+    const t0 = 0;
+    const t1 = t0 + knotStep(p0, p1);
+    const t2 = t1 + knotStep(p1, p2);
+    const t3 = t2 + knotStep(p2, p3);
     for (let j = 0; j < n; j++) {
-      const t = j / n;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      const cr = (a: number, b: number, c: number, d: number) =>
-        corners
-          ? b + (c - b) * t
-          : 0.5 *
-            (2 * b +
-              (-a + c) * t +
-              (2 * a - 5 * b + 4 * c - d) * t2 +
-              (-a + 3 * b - 3 * c + d) * t3);
+      const f = j / n;
+      const u = t1 + (t2 - t1) * f;
+      const a1x = interp(p0.x, p1.x, t0, t1, u);
+      const a1y = interp(p0.y, p1.y, t0, t1, u);
+      const a2x = interp(p1.x, p2.x, t1, t2, u);
+      const a2y = interp(p1.y, p2.y, t1, t2, u);
+      const a3x = interp(p2.x, p3.x, t2, t3, u);
+      const a3y = interp(p2.y, p3.y, t2, t3, u);
+      const b1x = interp(a1x, a2x, t0, t2, u);
+      const b1y = interp(a1y, a2y, t0, t2, u);
+      const b2x = interp(a2x, a3x, t1, t3, u);
+      const b2y = interp(a2y, a3y, t1, t3, u);
       dense.push({
-        x: cr(p0.x, p1.x, p2.x, p3.x),
-        y: cr(p0.y, p1.y, p2.y, p3.y),
-        p: p1.p + (p2.p - p1.p) * t,
+        x: interp(b1x, b2x, t1, t2, u),
+        y: interp(b1y, b2y, t1, t2, u),
+        p: p1.p + (p2.p - p1.p) * f,
       });
     }
   }
