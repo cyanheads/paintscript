@@ -29,7 +29,20 @@ describe('toSpectrum', () => {
   });
 
   it('rejects what is not a color with invalid_color', () => {
-    for (const bad of ['red', '#12345', { r: 1, g: 0 }, { bands: [1, 2] }, 42, null]) {
+    for (const bad of [
+      'red',
+      '#12345',
+      { r: 1, g: 0 },
+      { r: 220, g: 120, b: 40 },
+      { r: -0.1, g: 0.5, b: 0.5 },
+      { r: 0.5, g: 0.2, b: 0.1, a: 0.3 },
+      { l: 80, a: 10, b: 20 },
+      { l: 0.5, a: 0, b: 0, extra: 1 },
+      { bands: [1, 2] },
+      { bands: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], extra: 1 },
+      42,
+      null,
+    ]) {
       expect(() => toSpectrum(bad)).toThrow(PaintscriptError);
       try {
         toSpectrum(bad);
@@ -37,5 +50,14 @@ describe('toSpectrum', () => {
         expect((e as PaintscriptError).code).toBe('invalid_color');
       }
     }
+  });
+
+  it('accepts RGB and OKLab channels within float slack of their bounds', () => {
+    expect(describeSpectrum(toSpectrum({ r: -1e-12, g: 1 + 1e-12, b: 0.5 })).hex).toMatch(
+      /^#[0-9a-f]{6}$/,
+    );
+    expect(describeSpectrum(toSpectrum({ l: 1 + 1e-12, a: 0, b: 0 })).hex).toMatch(
+      /^#[0-9a-f]{6}$/,
+    );
   });
 });
