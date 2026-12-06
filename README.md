@@ -124,7 +124,7 @@ await writeFile('painting.gif', film.bytes);
 
 | Export | What it does |
 |:---|:---|
-| `Painting.create(options)` | A blank canvas: size, ground color, texture (`smooth`, `fine_weave`, `coarse_weave`), the surface it is seen under (`matte`, `satin`, `varnish`), seed, px per mm, an optional reference image, limits |
+| `Painting.create(options)` | A blank canvas: size, ground color, texture (`smooth`, `fine_weave`, `coarse_weave`, `paper`), the surface it is seen under (`matte`, `satin`, `varnish`), seed, px per mm, an optional reference image, limits |
 | `painting.run(code, options)` | Run one passage; returns its status, stats, review, logs, and views |
 | `painting.revert(checkpoint)` | Undo committed runs back to a checkpoint |
 | `painting.view(options)` · `painting.image(surface)` | Render a region in any view mode, or the whole lit painting; both default to the painting's surface |
@@ -164,7 +164,7 @@ The time limit and `cancelled()` hold between vocabulary calls and inside a long
 
 | Command | What it does |
 |:---|:---|
-| `paintscript run <script.js>... --out <png>` | Run each file as one passage, in order, on one canvas. `--journal`, `--timelapse`, `--views <dir>` (save `show()` views as PNG), `--width`, `--height`, `--ground`, `--texture`, `--seed`, `--reference <png>`, `--fit`, `--surface` |
+| `paintscript run <script.js>... --out <png>` | Run each file as one passage, in order, on one canvas. `--from <journal.jsonl>` (continue from a saved journal), `--journal`, `--timelapse`, `--views <dir>` (save `show()` views as PNG), `--width`, `--height`, `--ground`, `--texture`, `--seed`, `--reference <png>`, `--fit`, `--surface` |
 | `paintscript replay <journal.jsonl> --out <png>` | Replay a journal on a fresh canvas with the size, ground, texture, surface, and seed it records, with no time or stroke limit. `--timelapse`; `--reference` for a journal painted against one |
 | `paintscript vocabulary` | Print the script API as TypeScript declarations |
 

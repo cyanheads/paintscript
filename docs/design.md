@@ -27,12 +27,12 @@ Each color is an 8-band reflectance spectrum. sRGB decomposes into white plus se
 
 ## Brushes
 
-A stroke is a footprint of strands swept along a Catmull-Rom spline resampled at 1 px. Each strand has its own reservoir, tint, and wobble; it deposits by pressure, load, and contact with the weave, and picks up wet paint as it goes. Streaks, dry-brush breaks, ridges, and carried color come out of the sweep rather than being drawn.
+A stroke is a footprint of strands swept along a centripetal Catmull-Rom spline resampled at 1 px (subdivided on sharp bends so wide outer bristles leave no gaps). Each strand has its own reservoir, tint, and wobble; it deposits by pressure, load, and contact with the weave, and picks up wet paint as it goes. Streaks, dry-brush breaks, ridges, and carried color come out of the sweep rather than being drawn.
 
 - **Sub-pixel deposits.** Each sample splats bilinearly into four pixels. *Why:* thin and slanted strokes otherwise alias into dashes.
 - **Fine brushes streak less** (streak scaled by ((width − 1) / 9)³). *Why:* a 3 px line has to hold together.
-- **Round, soft, and filbert brushes thin to a point** as pressure falls, and a one-point dab with them stamps a disc; flat, fan, splayed, and knife dabs are short press-and-lift sweeps.
-- **Smooth panels never speckle:** the dry-brush break scales with the weave's amplitude, so a gessoed panel takes paint fully unless `contact` is lowered.
+- **Round, soft, and filbert brushes thin to a point** as pressure falls, start and `lift`-end on their rounded footprint, and stamp a disc for a one-point dab; flat, fan, splayed, and knife keep their straight ends and dab as short press-and-lift sweeps.
+- **Smooth panels never speckle:** the dry-brush break scales with the surface amplitude, so a gessoed panel takes paint fully unless `contact` is lowered. `fine_weave` and `coarse_weave` vary thread width, height, slubbing, and drift from the canvas seed so dry brush catches an irregular linen grain; `paper` uses isotropic multi-scale noise for cold-press tooth.
 - **Every stroke is measured** (covered, gaps, mixed, picked up, length, changed bounds) through a per-pixel mark buffer whose base value only grows, so measurements stay unique across reverts.
 
 ## The sandbox
@@ -70,7 +70,7 @@ The script API is physics and senses: brushes, strokes, mixing, drying, reading 
 - **A number within 1e-9 of a bound is the bound.** *Why:* scripts compute pressures and loads, and float arithmetic lands a hair outside 0–1 (`Math.sin(2 * Math.PI)` is -2.4e-16).
 - **A string color needs `#`; any other string names a palette color.** *Why:* three-letter words like `fed` and `add` are valid hex digits, so accepting bare hex would turn a mistyped palette name into a color.
 - **Names persist:** `brush()` and `palette()` definitions stay for later runs and go back with a revert.
-- **Senses clamp, regions clip.** `at`, `wet`, `height`, `ref.at`, and `ref.edge` clamp points to the canvas; a region is clipped, and one with no pixels on the canvas is an error.
+- **Senses clamp, regions clip.** `at`, `wet`, `height`, `ref.at`, and `ref.edge` clamp points to the canvas; a region is clipped, and one with no pixels on the canvas is an error. `show(options)` and `diff(options)` read an object with none of `x`, `y`, `w`, `h` as options over the whole canvas; `show` and `painting.view` accept a whole-number `zoom` (≥ 1) that enlarges in exact pixel blocks up to `maxSide`.
 - **Stroke bounds guard the host:** at most 10,000 path points, no point more than a canvas width or height off the canvas, at most 20 × (width + height) px of path. *Why:* the kernel runs in the host, where the interrupt can't reach it.
 - `src/script/vocabulary-dts.ts` is the vocabulary as TypeScript declarations; a test checks it declares exactly the globals the prelude defines.
 
