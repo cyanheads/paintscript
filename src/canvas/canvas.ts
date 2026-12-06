@@ -7,23 +7,96 @@
 
 import { NB, RMIN } from '../color/spectrum.js';
 import { layer } from '../paint/kubelka-munk.js';
-import { rng } from '../random/rng.js';
+import { hashSeed, type Rng, rng } from '../random/rng.js';
 
 /** Height added to the base per unit of dried film volume. */
 const HEIGHT_PER_VOLUME = 0.55;
 
-/** Canvas weave. `smooth` is a gessoed panel with no weave. */
-export type Texture = 'smooth' | 'fine_weave' | 'coarse_weave';
+/** Canvas surface texture. `smooth` is a gessoed panel with no tooth; `paper` is isotropic cold-press grain. */
+export type Texture = 'smooth' | 'fine_weave' | 'coarse_weave' | 'paper';
 
 /** Every texture, for validation. */
-export const TEXTURES: readonly Texture[] = ['smooth', 'fine_weave', 'coarse_weave'];
+export const TEXTURES: readonly Texture[] = ['smooth', 'fine_weave', 'coarse_weave', 'paper'];
 
-/** Weave period (px) and height relative to `fine_weave` per texture. */
-const WEAVE: Record<Texture, { amp: number; period: number }> = {
+/** Texture period (px) and height relative to `fine_weave`. */
+const TEXTURE_PARAMS: Record<Texture, { amp: number; period: number }> = {
   smooth: { amp: 0, period: 6 },
   fine_weave: { amp: 1, period: 6 },
   coarse_weave: { amp: 1.6, period: 10 },
+  paper: { amp: 0.85, period: 6 },
 };
+
+const NOISE_GX = [1, -1, 1, -1, 1, -1, 0, 0];
+const NOISE_GY = [1, 1, -1, -1, 0, 0, 1, -1];
+
+/** Seeded 2D gradient noise in [-1, 1] on a unit lattice, for irregular weave and paper grain. */
+function makeNoise2D(seed: number): (x: number, y: number) => number {
+  const r = rng(seed);
+  const p = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 255; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1));
+    const t = p[i]!;
+    p[i] = p[j]!;
+    p[j] = t;
+  }
+  const perm = new Uint8Array(512);
+  for (let i = 0; i < 512; i++) perm[i] = p[i & 255]!;
+  return (x: number, y: number) => {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const xf = x - xi;
+    const yf = y - yi;
+    const X = xi & 255;
+    const Y = yi & 255;
+    const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+    const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+    const g = (h: number, dx: number, dy: number) => NOISE_GX[h & 7]! * dx + NOISE_GY[h & 7]! * dy;
+    const n00 = g(perm[perm[X]! + Y]!, xf, yf);
+    const n10 = g(perm[perm[X + 1]! + Y]!, xf - 1, yf);
+    const n01 = g(perm[perm[X]! + Y + 1]!, xf, yf - 1);
+    const n11 = g(perm[perm[X + 1]! + Y + 1]!, xf - 1, yf - 1);
+    return (n00 + (n10 - n00) * u) * (1 - v) + (n01 + (n11 - n01) * u) * v;
+  };
+}
+
+/**
+ * Seeded thread sequence covering `[minPos, maxPos]`: each thread gets its own width
+ * and peak height so woven canvas has irregular grain rather than a checkerboard.
+ */
+interface ThreadAxis {
+  edges: Float32Array;
+  heights: Float32Array;
+}
+
+function buildThreads(span: number, period: number, r: Rng): ThreadAxis {
+  const pad = period * 2;
+  const edges: number[] = [-pad];
+  const heights: number[] = [];
+  let pos = -pad;
+  while (pos < span + pad) {
+    pos += period * (0.76 + r() * 0.48);
+    edges.push(pos);
+    heights.push(0.72 + r() * 0.56);
+  }
+  return { edges: Float32Array.from(edges), heights: Float32Array.from(heights) };
+}
+
+/** Locate the thread containing `coord`, returning its index, 0–1 phase across the thread, and height. */
+function sampleThread(axis: ThreadAxis, coord: number): [number, number, number] {
+  const { edges, heights } = axis;
+  const maxIdx = heights.length - 1;
+  let lo = 0;
+  let hi = maxIdx;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (edges[mid]! <= coord) lo = mid;
+    else hi = mid - 1;
+  }
+  const start = edges[lo]!;
+  const end = edges[lo + 1]!;
+  const u = Math.min(1, Math.max(0, (coord - start) / Math.max(1e-3, end - start)));
+  return [lo, u, heights[lo]!];
+}
 
 /** Peak weave height of `fine_weave`; the weave at a pixel divided by this × amp is its height 0–1. */
 export const WEAVE_HEIGHT = 0.1;
@@ -88,25 +161,54 @@ export class Canvas {
     this.S = new Float32Array(n * NB);
     this.V = new Float32Array(n);
     this.mark = new Int32Array(n);
-    const { amp: weaveAmp, period: T } = WEAVE[texture];
+    const { amp: weaveAmp, period: T } = TEXTURE_PARAMS[texture];
     this.weaveAmp = weaveAmp;
     const r = rng(seed);
-    for (let y = 0; y < height; y++)
-      for (let x = 0; x < width; x++) {
-        const i = y * width + x;
-        this.baseR.set(ground, i * NB);
-        const u = (x % T) / T;
-        const v = (y % T) / T;
-        const par = (Math.floor(x / T) + Math.floor(y / T)) & 1;
-        const warp = Math.sin(Math.PI * u);
-        const weft = Math.sin(Math.PI * v);
-        const h =
-          ((par ? warp * 0.75 + weft * 0.25 : weft * 0.75 + warp * 0.25) * WEAVE_HEIGHT +
-            r() * 0.02) *
-          weaveAmp;
-        this.weave[i] = h;
-        this.baseH[i] = h;
-      }
+    if (texture === 'smooth') {
+      for (let i = 0; i < n; i++) this.baseR.set(ground, i * NB);
+    } else if (texture === 'paper') {
+      const nCoarse = makeNoise2D(hashSeed(seed, 0x70617031));
+      const nMed = makeNoise2D(hashSeed(seed, 0x70617032));
+      const nFine = makeNoise2D(hashSeed(seed, 0x70617033));
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++) {
+          const i = y * width + x;
+          this.baseR.set(ground, i * NB);
+          const v =
+            0.45 * nCoarse(x / 13, y / 13) +
+            0.38 * nMed(x / 4.5, y / 4.5) +
+            0.17 * nFine(x / 1.9, y / 1.9);
+          const grain = Math.min(1.15, Math.max(0, 0.5 + 0.72 * v));
+          const h = (grain * WEAVE_HEIGHT + r() * 0.015) * weaveAmp;
+          this.weave[i] = h;
+          this.baseH[i] = h;
+        }
+    } else {
+      const warpThreads = buildThreads(width, T, r);
+      const weftThreads = buildThreads(height, T, r);
+      const driftX = makeNoise2D(hashSeed(seed, 0x77656131));
+      const driftY = makeNoise2D(hashSeed(seed, 0x77656132));
+      const slubNoise = makeNoise2D(hashSeed(seed, 0x77656133));
+      const driftAmp = T * 0.65;
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++) {
+          const i = y * width + x;
+          this.baseR.set(ground, i * NB);
+          const wx = x + driftX(x / (T * 14), y / (T * 18)) * driftAmp;
+          const wy = y + driftY(x / (T * 18), y / (T * 14)) * driftAmp;
+          const [ix, u, hWarp] = sampleThread(warpThreads, wx);
+          const [iy, v, hWeft] = sampleThread(weftThreads, wy);
+          const slubW = 0.84 + 0.36 * (0.5 + 0.5 * slubNoise(ix * 1.37, y / (T * 5)));
+          const slubF = 0.84 + 0.36 * (0.5 + 0.5 * slubNoise(x / (T * 5) + 41, iy * 1.37));
+          const warp = Math.sin(Math.PI * u) * hWarp * slubW;
+          const weft = Math.sin(Math.PI * v) * hWeft * slubF;
+          const par = (ix + iy) & 1;
+          const crest = Math.min(1.18, par ? warp * 0.75 + weft * 0.25 : weft * 0.75 + warp * 0.25);
+          const h = (crest * WEAVE_HEIGHT + r() * 0.018) * weaveAmp;
+          this.weave[i] = h;
+          this.baseH[i] = h;
+        }
+    }
   }
 
   /** Seed for the next stroke's randomness; advances the stroke counter. */
