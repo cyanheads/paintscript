@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-06 · ⚠️ Breaking
+
+Centripetal brush paths, rounded caps, smooth soft rims, irregular linen weave and paper texture, view zoom and options-first show()/diff(), CLI run --from, and stricter color, PNG, and journal checks.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-11-25 · ⚠️ Breaking · 🛡️ Security
 
 The time limit and cancellation now hold between vocabulary calls and inside a stroke, journal replay is held to the time and stroke limits, and PNG decoding is size-capped. Painting methods reject arguments they cannot use.
