@@ -88,7 +88,7 @@ export function reviewStrokes(strokes: readonly StrokeRecord[]): RunReview {
       si += Math.sin(2 * s.angle!);
     }
     const R = Math.min(1, Math.hypot(c, si) / directed.length);
-    angleSpread = R < 1e-9 ? 90 : ((Math.sqrt(-2 * Math.log(R)) / 2) * 180) / Math.PI;
+    angleSpread = R < 1e-9 ? 90 : ((Math.sqrt(Math.max(0, -2 * Math.log(R))) / 2) * 180) / Math.PI;
   }
   let repeatShare: number | null = null;
   if (strokes.length >= 2) {
@@ -96,7 +96,7 @@ export function reviewStrokes(strokes: readonly StrokeRecord[]): RunReview {
     const log12 = (v: number) => Math.round(Math.log(Math.max(0.5, v)) / Math.log(1.2));
     for (const s of strokes) {
       const len = s.dab ? 'dab' : log12(s.length);
-      const ang = s.angle === null ? '-' : Math.round(((s.angle * 180) / Math.PI + 180) / 10) % 18;
+      const ang = s.angle === null ? '-' : ((Math.round((s.angle * 18) / Math.PI) % 18) + 18) % 18;
       const key = `${len}|${ang}|${log12(s.width)}`;
       bins.set(key, (bins.get(key) ?? 0) + 1);
     }
@@ -130,8 +130,11 @@ export function observe(strokes: readonly StrokeRecord[], review: RunReview): st
     out.push(`${mixedMost} of ${n} strokes took over half their color from wet paint underneath`);
   const empty = strokes.filter((s) => s.covered === 0).length;
   if (empty > 0) out.push(`${empty} of ${n} strokes laid no paint on the canvas`);
-  if (review.angleSpread !== null && n >= 20 && review.angleSpread < 10)
-    out.push(`stroke directions across ${n} strokes spread ${review.angleSpread.toFixed(1)}°`);
+  const directed = strokes.filter((s) => s.angle !== null).length;
+  if (review.angleSpread !== null && directed >= 20 && review.angleSpread < 10)
+    out.push(
+      `stroke directions across ${directed} strokes spread ${review.angleSpread.toFixed(1)}°`,
+    );
   const lines = strokes.filter((s) => !s.dab).length;
   if (review.shortShare !== null && lines >= 20 && review.shortShare >= 0.6)
     out.push(

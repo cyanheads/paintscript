@@ -46,6 +46,16 @@ describe('reviewStrokes', () => {
     expect(r.angleSpread!).toBeGreaterThan(30);
   });
 
+  it('wraps negative angles mod 180° in repeatShare and avoids -0 angleSpread', () => {
+    const r = reviewStrokes([
+      stroke({ dab: true, length: 0, angle: -4 }),
+      stroke({ dab: true, length: 0, angle: -4 + Math.PI }),
+    ]);
+    expect(r.repeatShare).toBe(1);
+    expect(Object.is(r.angleSpread, -0)).toBe(false);
+    expect(r.angleSpread).toBe(0);
+  });
+
   it('keeps dabs out of length and short-stroke shares', () => {
     const r = reviewStrokes([
       stroke({ dab: true, length: 0, angle: null }),
@@ -66,6 +76,16 @@ describe('observe', () => {
       '20 of 30 strokes took over half their color from wet paint underneath',
       '2 of 30 strokes laid no paint on the canvas',
     ]);
+  });
+
+  it('gates angleSpread on directed strokes, not undirected dabs', () => {
+    const strokes = [
+      ...Array.from({ length: 40 }, () => stroke({ dab: true, length: 0, angle: null })),
+      stroke({ angle: 0 }),
+      stroke({ angle: 0 }),
+    ];
+    const obs = observe(strokes, reviewStrokes(strokes));
+    expect(obs.some((o) => o.includes('stroke directions'))).toBe(false);
   });
 
   it('says nothing about a handful of strokes', () => {
