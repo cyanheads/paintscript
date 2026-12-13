@@ -1,6 +1,16 @@
 # Examples
 
-Each folder holds the passage scripts for one painting, the finished `painting.png`, the `journal.jsonl` that replays it with `paintscript replay`, and a `timelapse.gif` of it being made. The command under each painting repaints it from the repo root, byte for byte. Run under Node, the pixels are the same and the PNG file is not: Node's zlib compresses it differently from Bun's.
+Each folder holds the passage scripts for one painting, the finished `painting.png`, the `journal.jsonl` that replays it with `paintscript replay`, and a `timelapse.gif` of it being made. The command under each painting repaints it from the repo root, byte for byte. Node and Bun produce the same pixels and GIFs. Their PNG compression can differ.
+
+## Kingfisher
+
+![Kingfisher perched on a willow over green water, with a copper breast and turquoise crown](kingfisher/painting.png)
+
+Six passages, 316 strokes. The first passage saves `lay` with `helper()`, so each later passage can pick up the same brushwork with a fresh list of colors and paths. A light brush with `relief: 1` catches the dried paint on the willow, breast and wing. The last passage reads the glint in the eye with `lit()`. [Watch the timelapse](kingfisher/timelapse.gif).
+
+```sh
+bun src/cli/bin.ts run examples/kingfisher/0*.js --out examples/kingfisher/painting.png --journal examples/kingfisher/journal.jsonl --timelapse examples/kingfisher/timelapse.gif --seed 731 --width 840 --height 1000 --ground '#96603d' --texture fine_weave --surface satin
+```
 
 ## Low tide
 

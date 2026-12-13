@@ -11,7 +11,7 @@
 
 ---
 
-A painting is one simulated canvas. You paint it in passages: each passage is a short JavaScript script that mixes paint, loads brushes, and lays strokes, and it runs in a WebAssembly sandbox where it either lands whole or leaves no trace. The scripts are the record. Replaying them on a fresh canvas with the same seed reproduces the painting byte for byte, so every painting can also be filmed as a timelapse GIF.
+A painting is one simulated canvas. You paint it in passages: each passage is a short JavaScript script that mixes paint, loads brushes, and lays strokes, and it runs in a WebAssembly sandbox where it either lands whole or leaves no trace. The scripts are the record. Replaying them on a fresh canvas with the same seed reproduces its pixels, so every painting can also be filmed as a timelapse GIF. Bun and Node can compress the same pixels into different PNG bytes.
 
 The paint behaves like real paint. Colors mix the way pigments do, so blue and yellow make green; opaque paint covers what is under it, and a glaze only tints it. The same paint goes on thick and textured like oil, or thinned and transparent like ink or a watercolor wash. Each brush is a bundle of bristles, so streaks, dry-brush breaks, and ridges come from the stroke itself. Wet paint blends into the next stroke, dry paint takes it cleanly, and thick paint catches the light. There are no shapes, fills, or gradients to call: every form in a painting is a stroke the script placed. The API is written for AI models to paint with, and works the same for a person writing JavaScript.
 
@@ -26,8 +26,9 @@ The paint behaves like real paint. Colors mix the way pigments do, so blue and y
   <a href="examples/#bamboo"><img src="examples/bamboo/painting.png" alt="Bamboo: a grove in ink after rain, one dark culm in front of paler groves fading into mist" height="220"></a>
   <a href="examples/#poppies"><img src="examples/still-life/painting.png" alt="Poppies: red, orange, and coral poppies and white anemones in a cobalt jug, painted with a palette knife" height="220"></a>
   <a href="examples/#mist"><img src="examples/mist/painting.png" alt="Mist: a millpond at sunrise in fog, elms on a spit, a heron at the point of a mud bar" height="220"></a>
+  <a href="examples/#kingfisher"><img src="examples/kingfisher/painting.png" alt="Kingfisher on a willow branch over green water" height="220"></a>
 </p>
-<p align="center"><i>City rain</i> in watercolor, <i>Bamboo</i> in ink, <i>Poppies</i> with the palette knife, and <i>Mist</i> in soft, close values. Each replays from its scripts the same way.</p>
+<p align="center"><i>City rain</i> in watercolor, <i>Bamboo</i> in ink, <i>Poppies</i> with the palette knife, <i>Mist</i> in soft, close values, and <i>Kingfisher</i> with a dry brush catching the ridges of the feathers.</p>
 
 ## Quick start
 
@@ -85,16 +86,51 @@ Every passage is plain JavaScript (ES2023) with these globals. No imports, timer
 | `stroke(options)` | Lay one stroke along a path of points (with optional pressure); returns what it covered, missed, mixed, and picked up |
 | `mix(...parts)` | Mix paints by parts on the palette: `mix(['#1c3f94', 2], '#f2efe6')` |
 | `palette(name, color)` | Name a color for this and later passages |
+| `helper(name, fn)` · `helper(name)` · `helper()` | Save a standalone function, recall it, or list saved names |
 | `dry(region?)` | Dry the wet paint: its color fixes and its relief stays |
-| `at(x, y)` · `wet(x, y)` · `height(x, y)` | Read the canvas: paint color, wet volume, surface height |
+| `at(x, y)` · `lit(x, y)` | Read the unlit paint as a `Color` or the finished pixel as `#rrggbb` |
+| `wet(x, y)` · `height(x, y)` | Measure wet volume or surface height |
 | `canvas` | `{ width, height, pxPerMm }` |
 | `ref.at(x, y)` · `ref.edge(x, y)` | Sample the reference image: color, and which way its edges run |
 | `diff(region?, { cell })` | How far the painting is from the reference, overall and in the worst cells |
-| `show(region?, { mode })` | Return a view of the canvas as it is at that line: `color`, `squint`, `value`, `relief`, or `wet` |
+| `show(region?, { mode })` | Return a view of the canvas as it is at that line: `color`, `squint`, `value`, `relief`, `wet`, `reference`, or `difference` |
 | `log(...values)` | Add text to the run's result (`console.log` works too) |
 | `rand()` · `noise(x, y)` | Seeded randomness and gradient noise that replay exactly |
 
 Arguments are validated with messages that name the function and field (`stroke(): load must be a number from 0 to 1 (got 1.5)`), and errors point to the line of the script that caused them.
+
+### Carry brushwork between passages
+
+Save a function in one passage and call it in another. The journal records the function's source. Pass local values as arguments because each passage starts in a fresh sandbox.
+
+```js
+// First passage, after painting the base
+helper('skim', (path, color) => stroke({
+  brush: { type: 'flat', width: 18 }, path, color, contact: 0.25, relief: 1
+}));
+dry();
+```
+
+```js
+// Next passage
+const skim = helper('skim');
+skim([[100, 140], [190, 116], [215, 90]], '#eec979');
+log(lit(190, 116));
+```
+
+Lower `contact` to break a stroke over the weave. Raise `relief` from 0 to 1 to let a light brush catch the ridges of dried paint too. [Kingfisher](examples/#kingfisher) uses both on the breast and wing.
+
+### Compare a crop
+
+With a reference attached, use the same canvas coordinates for all three views.
+
+```js
+const { x, y, w, h } = diff().worst[0];
+for (const mode of ['color', 'reference', 'difference'])
+  show({ x, y, w, h }, { mode, zoom: 4 });
+```
+
+Brighter pixels in `difference` mean a larger OKLab distance between the unlit paint and the reference. Purple checks mark padding under `contain`. A crop entirely in padding raises `invalid_region` for either reference view or `diff()`.
 
 ## Library
 
@@ -127,6 +163,8 @@ await writeFile('painting.gif', film.bytes);
 | `Painting.create(options)` | A blank canvas: size, ground color, texture (`smooth`, `fine_weave`, `coarse_weave`, `paper`), the surface it is seen under (`matte`, `satin`, `varnish`), seed, px per mm, an optional reference image, limits |
 | `painting.run(code, options)` | Run one passage; returns its status, stats, review, logs, and views |
 | `painting.revert(checkpoint)` | Undo committed runs back to a checkpoint |
+| `painting.brushes` · `painting.palette` · `painting.helpers` | Snapshots of named brushes, colors and saved function sources |
+| `painting.at(x, y)` · `painting.lit(x, y)` | Sample the paint or the lit pixel |
 | `painting.view(options)` · `painting.image(surface)` | Render a region in any view mode, or the whole lit painting; both default to the painting's surface |
 | `journalOf` · `formatJournal` · `parseJournal` | The painting's record as JSON Lines |
 | `openJournal` · `replayJournal` | A fresh painting from a journal's settings, or with all its runs replayed, each held to the `limits` you pass |
@@ -138,12 +176,12 @@ Caller mistakes throw `PaintscriptError` with a stable `code` (`invalid_options`
 
 ## Runs
 
-A run is atomic. Before a stroke first touches a 64 px tile, the tile is saved; a run that fails, runs out of budget, or is a dry run is restored from those tiles, along with the brushes and palette names it started with.
+A run is atomic. Before a stroke first touches a 64 px tile, the tile is saved; a run that fails, runs out of budget, or is a dry run is restored from those tiles, along with the brushes, palette colors and helpers it started with.
 
 | Status | Meaning |
 |:---|:---|
 | `completed` | The passage landed; the checkpoint went up by one (unless it was a dry run) |
-| `script_error` | The script threw or failed to parse; `error` has the message, line, and column |
+| `script_error` | The script failed to parse, threw, left an unhandled rejection or returned a promise that could not settle. `error` includes a message and, when available, a line and column |
 | `budget_exceeded` | The run hit its `time`, `strokes`, or `memory` limit |
 | `cancelled` | The caller's `cancelled()` returned true |
 
@@ -158,13 +196,13 @@ The checkpoint is the number of committed runs. Pass `expectCheckpoint` and a ru
 | `logBytes` | 16,384 | run |
 | `undoBytes` | 512 MiB | painting; past it, reverts that far back replay the kept scripts instead |
 
-The time limit and `cancelled()` hold between vocabulary calls and inside a long stroke, as well as while the script computes. Replaying a journal holds each run to the same limits and throws `budget_exceeded` naming the one to raise. A painting keeps at most 1,000 named brushes and 1,000 palette colors.
+The time limit and `cancelled()` hold between vocabulary calls and inside a long stroke, as well as while the script computes. Replaying a journal holds each run to the same limits and throws `budget_exceeded` naming the one to raise. A painting keeps up to 1,000 names each for brushes, colors and helpers. Saved helper sources together can take up to 524,288 UTF-16 code units.
 
 ## CLI
 
 | Command | What it does |
 |:---|:---|
-| `paintscript run <script.js>... --out <png>` | Run each file as one passage, in order, on one canvas. `--from <journal.jsonl>` (continue from a saved journal), `--journal`, `--timelapse`, `--views <dir>` (save `show()` views as PNG), `--width`, `--height`, `--ground`, `--texture`, `--seed`, `--reference <png>`, `--fit`, `--surface` |
+| `paintscript run <script.js>... --out <png>` | Run each file as one passage, in order, on one canvas. `--from <journal.jsonl>` (replay history without time or stroke limits, then apply normal limits to new passages), `--journal`, `--timelapse`, `--views <dir>` (save `show()` views as PNG), `--width`, `--height`, `--ground`, `--texture`, `--seed`, `--reference <png>`, `--fit`, `--surface` |
 | `paintscript replay <journal.jsonl> --out <png>` | Replay a journal on a fresh canvas with the size, ground, texture, surface, and seed it records, with no time or stroke limit. `--timelapse`; `--reference` for a journal painted against one |
 | `paintscript vocabulary` | Print the script API as TypeScript declarations |
 
@@ -203,6 +241,9 @@ Runs on Node ≥22 and Bun. The sandbox is QuickJS compiled to WebAssembly, so t
 ```sh
 bun install
 bun run check   # typecheck, Biome with zero warnings, tests, changelog sync
+bun run lint:packaging  # rebuild dist and check the npm package
+bun scripts/check-replay.mjs   # compare all example PNGs and GIFs
+node scripts/check-replay.mjs  # compare decoded pixels and GIF bytes
 ```
 
 - The vocabulary lives in three files that change together: `src/script/prelude.ts`, `src/script/vocabulary.ts`, and `src/script/vocabulary-dts.ts`. A test fails if the declarations and the prelude disagree.

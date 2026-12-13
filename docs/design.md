@@ -1,6 +1,6 @@
 # paintscript design
 
-paintscript turns code into paintings: opaque body color, glazes, and transparent washes, from impasto oil to ink. A **painting** holds one canvas. Each **run** executes one JavaScript passage against it in a sandbox and either lands whole or leaves no trace. The scripts are the record: replaying them on a fresh canvas with the same seed reproduces the painting byte for byte, which is how revert, the journal, and the timelapse all work.
+paintscript turns code into paintings: opaque body color, glazes, and transparent washes, from impasto oil to ink. A **painting** holds one canvas. Each **run** executes one JavaScript passage against it in a sandbox and either lands whole or leaves no trace. The scripts are the record: replaying them on a fresh canvas with the same seed reproduces its pixels, which is how revert, the journal, and the timelapse all work.
 
 ## Layers
 
@@ -10,7 +10,7 @@ paintscript turns code into paintings: opaque body color, glazes, and transparen
 | Paint | `src/paint/` | Kubelka–Munk absorption (K) and scattering (S) per paint kind, film layering, mixing by parts |
 | Brush | `src/brush/` | Brush and stroke types, path resampling, the strand kernel |
 | Canvas | `src/canvas/` | Weave, dry base (reflectance, height), one wet film (K, S, volume) |
-| Render | `src/render/` | Lit 8-bit render, views (color, squint, value, relief, wet) |
+| Render | `src/render/` | Lit 8-bit render, views (color, squint, value, relief, wet, reference, difference) |
 | Script | `src/script/` | The QuickJS sandbox, the guest prelude, the host vocabulary, its declarations |
 | Painting | `src/painting/` | The session: runs, tile undo, checkpoints, run review |
 | Reference | `src/reference/` | A reference image resampled to the canvas: color, edge direction, comparison |
@@ -32,23 +32,26 @@ A stroke is a footprint of strands swept along a centripetal Catmull-Rom spline 
 - **Sub-pixel deposits.** Each sample splats bilinearly into four pixels. *Why:* thin and slanted strokes otherwise alias into dashes.
 - **Fine brushes streak less** (streak scaled by ((width − 1) / 9)³). *Why:* a 3 px line has to hold together.
 - **Round, soft, and filbert brushes thin to a point** as pressure falls, start and `lift`-end on their rounded footprint, and stamp a disc for a one-point dab; flat, fan, splayed, and knife keep their straight ends and dab as short press-and-lift sweeps.
-- **Smooth panels never speckle:** the dry-brush break scales with the surface amplitude, so a gessoed panel takes paint fully unless `contact` is lowered. `fine_weave` and `coarse_weave` vary thread width, height, slubbing, and drift from the canvas seed so dry brush catches an irregular linen grain; `paper` uses isotropic multi-scale noise for cold-press tooth.
+- **Surface contact.** A dry brush thins evenly on a smooth panel. With `relief` above zero, light contact also responds to dried film height relative to four neighbors a brush radius away. This lets a brush catch a ridge while leaving a uniform coat alone. The default of zero preserves existing strokes. `fine_weave` and `coarse_weave` vary thread width, height, slubbing, and drift from the canvas seed so dry brush catches an irregular linen grain; `paper` uses isotropic multi-scale noise for cold-press tooth.
 - **Every stroke is measured** (covered, gaps, mixed, picked up, length, changed bounds) through a per-pixel mark buffer whose base value only grows, so measurements stay unique across reverts.
 
 ## The sandbox
 
-Scripts run in QuickJS-ng compiled to WebAssembly (`quickjs-emscripten-core` with the `@jitl/quickjs-ng-wasmfile-release-sync` variant).
+Scripts run in the QuickJS-ng WebAssembly module from `quickjs-wasi`. The engine compiles the module once, then instantiates it synchronously for each passage so `Painting.run()` stays synchronous. The adapter uses the module's typed exports directly, so the dependency is pinned.
+
+- **Promises settle before commit.** The interpreter reports rejected promises and any handlers attached later. Only after draining queued jobs can the host tell which rejections remain unhandled. An unhandled rejection or a final promise still pending at that point fails the passage.
 
 - **A fresh runtime and context per run**, with a heap cap, a stack cap, and an interrupt handler polled while the script runs. *Why:* nothing leaks between runs, and runaway loops stop without the host's cooperation. `node:vm` was rejected because it is not a security boundary; native isolates because they tie the package to a compiled addon.
 - **The interrupt is armed after the prelude** and cannot be caught by the script. The time budget, the stroke cap, and the caller's `cancelled()` all stop a run through it.
 - **A halt also holds outside the interpreter.** QuickJS polls the interrupt only every few thousand loop iterations and never during a host call, so the vocabulary asks whether the run has halted before every host call, and the stroke kernel asks every 50,000 px its bristles sweep (about 10 ms). A halted run does no more work, and its status is the halt whatever the script did afterwards. *Why:* the interrupt cannot reach a host call, so on it alone the time limit and `cancelled()` would not hold while the vocabulary works.
-- **What a script stores in the host is capped,** since the heap cap covers only the script's own memory: a painting keeps at most 1,000 named brushes and 1,000 palette colors.
-- **Host calls pass JSON strings** (about 6 µs a call). *Why:* one marshaling path, nothing guest-owned crosses the boundary, and validation sees plain data. The prelude sends non-finite numbers as text so error messages can name them.
+- **What a script stores in the host is capped,** since the heap cap covers only the script's own memory: a painting keeps at most 1,000 names each for brushes, palette colors and helpers. Saved helper sources share a limit of 524,288 UTF-16 code units.
+- **Host calls pass JSON strings.** *Why:* one marshaling path, nothing guest-owned crosses the boundary, and validation sees plain data. The prelude sends non-finite numbers as text so error messages can name them.
 - **Errors point into the script:** the first `passage.js:line:column` frame of the stack is reported, so a vocabulary error names the script line that called it.
 - **No clock, no `Math.random`, no `WeakRef`:** the prelude replaces `Math.random` and `Date` with functions that throw and point to `rand()`, and deletes `performance`, `WeakRef`, and `FinalizationRegistry`. *Why:* a run must replay exactly.
 
 ## Determinism
 
+- The spline sampler computes vector lengths with the same rounding on Bun and Node. A last-bit difference in `Math.hypot` can move a sample across a pixel boundary and change every later stroke that picks up its paint.
 - Stroke randomness comes from the canvas seed and a stroke counter; the counter is restored on rollback and revert.
 - `rand()` is seeded by the canvas seed and the run's number, so each run has its own stream and a dry run predicts the real run exactly.
 - `noise()` is one field per painting, seeded by the canvas seed alone, so passages can agree on it.
@@ -57,7 +60,7 @@ Scripts run in QuickJS-ng compiled to WebAssembly (`quickjs-emscripten-core` wit
 
 ## Runs, undo, and checkpoints
 
-- **A run is atomic.** Before a stroke or `dry()` first writes a 64 px tile, the tile's affected channels (wet K and S, wet volume, dry base) are copied aside. A run that errors, exceeds a budget, is cancelled, or is a dry run is restored from those tiles, along with the brushes, palette colors, and stroke counter it started with.
+- **A run is atomic.** Before a stroke or `dry()` first writes a 64 px tile, the tile's affected channels (wet K and S, wet volume, dry base) are copied aside. A run that errors, exceeds a budget, is cancelled, or is a dry run is restored from those tiles, along with the brushes, palette colors, helper sources and stroke counter it started with.
 - **The checkpoint is the number of committed runs.** `revert(n)` restores each later run's saved tiles, newest first.
 - **Reverting past the undo budget replays.** The oldest runs' tiles are dropped once their total passes `limits.undoBytes`; reverting to before them rebuilds the canvas by replaying the kept scripts. *Why:* every checkpoint stays reachable, so callers never handle an "out of reach" error; only reverts far back pay the replay cost.
 - `expectCheckpoint` refuses a run (`canvas_changed`) when the painting has moved, so a retried request can't land twice.
@@ -69,8 +72,8 @@ The script API is physics and senses: brushes, strokes, mixing, drying, reading 
 - **Arguments are checked with messages that name the function and field** (`stroke(): load must be a number from 0 to 1 (got 1.5)`), and unknown option names are rejected rather than ignored. *Why:* the main author is a model reading the message to fix its next attempt. `Painting.view`, `at`, `diff`, and `image` run the same checks (`src/arguments.ts`), so a bad number from a caller is an `invalid_options` error and never a blank image.
 - **A number within 1e-9 of a bound is the bound.** *Why:* scripts compute pressures and loads, and float arithmetic lands a hair outside 0–1 (`Math.sin(2 * Math.PI)` is -2.4e-16).
 - **A string color needs `#`; any other string names a palette color.** *Why:* three-letter words like `fed` and `add` are valid hex digits, so accepting bare hex would turn a mistyped palette name into a color.
-- **Names persist:** `brush()` and `palette()` definitions stay for later runs and go back with a revert.
-- **Senses clamp, regions clip.** `at`, `wet`, `height`, `ref.at`, and `ref.edge` clamp points to the canvas; a region is clipped, and one with no pixels on the canvas is an error. `show(options)` and `diff(options)` read an object with none of `x`, `y`, `w`, `h` as options over the whole canvas; `show` and `painting.view` accept a whole-number `zoom` (≥ 1) that enlarges in exact pixel blocks up to `maxSide`.
+- **Names persist.** `brush()`, `palette()` and `helper()` definitions stay for later runs and go back with a revert. A helper is recompiled from source in the guest global scope, so its arguments must carry any local state.
+- **Senses clamp, regions clip.** `at`, `lit`, `wet`, `height`, `ref.at`, and `ref.edge` clamp points to the canvas; a region is clipped, and one with no pixels on the canvas is an error. `show(options)` and `diff(options)` read an object with none of `x`, `y`, `w`, `h` as options over the whole canvas; `show` and `painting.view` accept a whole-number `zoom` (≥ 1) that enlarges in exact pixel blocks up to `maxSide`.
 - **Stroke bounds guard the host:** at most 10,000 path points, no point more than a canvas width or height off the canvas, at most 20 × (width + height) px of path. *Why:* the kernel runs in the host, where the interrupt can't reach it.
 - `src/script/vocabulary-dts.ts` is the vocabulary as TypeScript declarations; a test checks it declares exactly the globals the prelude defines.
 
@@ -80,11 +83,11 @@ Each run reports p10/p50/p90 of covered, gaps, and mixed; a review of stroke len
 
 ## Reference
 
-A reference image is resampled once to canvas resolution under `cover`, `contain`, or `stretch`. `ref.edge` is a Sobel gradient of blurred OKLab lightness, reported as the direction the contour runs. `diff` compares the painting's unlit color with the reference in OKLab, stride-sampled to at most 250,000 pixels, and names the worst cells. The journal records the image's size, fit, and SHA-256, and replay refuses any other image. `decodePng` reads at most 8192 × 8192 px and never inflates past what the header describes, since a PNG's header decides how much memory decoding it takes.
+A reference image is resampled once to canvas resolution under `cover`, `contain`, or `stretch`. `ref.edge` uses a Sobel gradient of blurred OKLab lightness, extending the image edge through padding so the border creates no false contour. `diff` samples only the overlap, using the smallest whole stride on both axes that keeps the count at or below 250,000. It compares unlit paint to the reference in OKLab and names the worst cells. The `difference` view maps that same distance to linear grey from black at zero to white at one. Both reference views mark padding with purple checks and share the painting's crop, zoom and grid. The journal records the image's size, fit, and SHA-256, and replay refuses any other image. `decodePng` reads at most 8192 × 8192 px and never inflates past what the header describes, since a PNG's header decides how much memory decoding it takes.
 
 ## Journal and timelapse
 
-The journal is JSON Lines: a header with the engine version, size, ground spectrum, texture, seed, px per mm, and reference fingerprint, then one line per committed run with its code, label, stroke count, and brushwork. Reverted runs and dry runs never reach it. A timelapse replays the journal onto a fresh canvas and captures frames spaced by brushwork (√(length × width) per stroke), re-rendering only the area changed since the last frame, then encodes a looping GIF with one median-cut palette and an ordered dither, so unchanged paint stays identical between frames. Every frame is held as RGB until the palette is cut, so frames × width × height is capped at 1 GiB of RGB.
+The journal is JSON Lines: a header with the engine version, size, ground spectrum, texture, seed, px per mm, and reference fingerprint, then one line per committed run with its code, label, stroke count, and brushwork. Reverted runs and dry runs never reach it. A timelapse replays the journal onto a fresh canvas and captures frames spaced by brushwork (√(length × width) per stroke), re-rendering only the area changed since the last frame, then encodes a looping GIF with one median-cut palette and an ordered dither, so unchanged paint stays identical between frames. The first replay builds a color histogram. A second replay maps frames to the shared palette and encodes them as they arrive. This costs a second pass through the scripts but keeps only one RGB frame and two indexed frames alongside the compressed output.
 
 ## Naming
 
