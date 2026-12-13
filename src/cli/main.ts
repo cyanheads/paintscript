@@ -15,10 +15,11 @@ import {
   formatJournal,
   type Journal,
   journalOf,
+  openJournal,
   parseJournal,
   replayJournal,
 } from '../journal/journal.js';
-import { Painting, type RunResult } from '../painting/painting.js';
+import { Painting, type RunResult, replayForCli } from '../painting/painting.js';
 import { REFERENCE_FITS } from '../reference/reference.js';
 import { type RgbImage, SURFACES } from '../render/render.js';
 import { VOCABULARY_DTS } from '../script/vocabulary-dts.js';
@@ -175,10 +176,8 @@ async function runCommand(files: string[], v: Values, io: CliIo): Promise<number
       io.err(
         `paintscript: this journal was painted by engine ${base.header.engine}; replaying under ${VERSION} may not match\n`,
       );
-    painting = await replayJournal(base, {
-      limits: REPLAY_LIMITS,
-      ...(reference && { reference }),
-    });
+    painting = await openJournal(base, reference ? { reference } : {});
+    for (const run of base.runs) replayForCli(painting, run);
     io.out(
       `resumed ${v.from} (${base.runs.length} runs, canvas ${painting.width}×${painting.height}, seed ${painting.seed})\n`,
     );

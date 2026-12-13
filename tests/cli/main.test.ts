@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { main } from '../../src/cli/main.js';
 import { decodePng } from '../../src/image/png.js';
 import { parseJournal } from '../../src/journal/journal.js';
@@ -123,6 +123,37 @@ describe('paintscript', () => {
     );
     expect(conflict.code).toBe(2);
     expect(conflict.err).toContain('--width cannot be used with --from');
+  });
+
+  it('exempts only the journal history from the clock on --from', async () => {
+    const file = (name: string) => join(dir, name);
+    const saved = file('history.jsonl');
+    expect(
+      (
+        await cli(
+          'run',
+          file('a.js'),
+          '--out',
+          file('history.png'),
+          '--journal',
+          saved,
+          '--width',
+          '120',
+          '--height',
+          '80',
+        )
+      ).code,
+    ).toBe(0);
+    let now = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (now += 61_000));
+    try {
+      const resumed = await cli('run', file('b.js'), '--from', saved, '--out', file('late.png'));
+      expect(resumed.out).toContain('resumed ');
+      expect(resumed.code).toBe(1);
+      expect(resumed.err).toContain('b.js: stopped at the time limit');
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('saves show() views with --views, and says so when they are not saved', async () => {
