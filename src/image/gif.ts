@@ -25,6 +25,11 @@ class ByteSink {
     this.push((v >> 8) & 0xff);
   }
 
+  setU16(offset: number, v: number): void {
+    this.buf[offset] = v & 0xff;
+    this.buf[offset + 1] = (v >> 8) & 0xff;
+  }
+
   ascii(s: string): void {
     for (let i = 0; i < s.length; i++) this.push(s.charCodeAt(i));
   }
@@ -34,12 +39,17 @@ class ByteSink {
   }
 }
 
+/** Replays the same sequence twice. Each RGB buffer is borrowed only until emit returns. */
+type ReplayFrames = (
+  emit: (rgb: Uint8Array, delayCs: number, final: boolean) => void,
+) => Promise<{ height: number; width: number }>;
+
 /**
  * Variance-split median cut over a 5-bit histogram: the last frame counted in full,
  * every third earlier frame sampled, so the ground and the early thin layers keep
  * their colors in the shared palette.
  */
-function medianCut(frames: readonly Uint8Array[], k: number): number[][] {
+async function medianCut(replay: ReplayFrames, k: number) {
   const cnt = new Float64Array(32768);
   const sr = new Float64Array(32768);
   const sg = new Float64Array(32768);
@@ -56,8 +66,12 @@ function medianCut(frames: readonly Uint8Array[], k: number): number[][] {
       sb[bin]! += b * wgt;
     }
   };
-  add(frames[frames.length - 1]!, 1, 1);
-  for (let f = 0; f < frames.length - 1; f += 3) add(frames[f]!, 7, 2);
+  let frame = 0;
+  const size = await replay((rgb, _delay, final) => {
+    if (final) add(rgb, 1, 1);
+    else if (frame % 3 === 0) add(rgb, 7, 2);
+    frame++;
+  });
   const col: number[][] = [];
   const wt: number[] = [];
   for (let i = 0; i < 32768; i++)
@@ -111,7 +125,7 @@ function medianCut(frames: readonly Uint8Array[], k: number): number[][] {
     }
     boxes.splice(bi, 1, stats(items.slice(0, cut)), stats(items.slice(cut)));
   }
-  return boxes.map((b) => b.mean.map((v) => Math.round(v)));
+  return { ...size, pal: boxes.map((b) => b.mean.map((v) => Math.round(v))) };
 }
 
 let lzwCode: Int32Array | null = null;
@@ -178,25 +192,10 @@ function lzw(data: Uint8Array, out: ByteSink): void {
 
 const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
-/** A finished GIF. */
-export interface EncodedGif {
-  bytes: Uint8Array;
-  /** Frames stored (identical consecutive frames merge into one with the summed delay). */
-  frames: number;
-}
-
-/**
- * Encode same-size RGB frames (3 bytes per pixel) as a looping GIF. `delays` are
- * centiseconds, one per frame.
- */
-export function encodeGif(
-  w: number,
-  h: number,
-  frames: readonly Uint8Array[],
-  delays: readonly number[],
-): EncodedGif {
+/** Cut a shared palette on the first replay, then write the GIF as each frame arrives. */
+export async function encodeGif(replay: ReplayFrames) {
   const T = 255;
-  const pal = medianCut(frames, 255);
+  const { width: w, height: h, pal } = await medianCut(replay, T);
   const lut = new Int16Array(1 << 18).fill(-1);
   const nearest = (r: number, g: number, b: number) => {
     const key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
@@ -219,8 +218,7 @@ export function encodeGif(
     return v;
   };
   const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
-  const index = (rgb: Uint8Array) => {
-    const out = new Uint8Array(w * h);
+  const index = (rgb: Uint8Array, out: Uint8Array) => {
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++) {
         const i = y * w + x;
@@ -231,54 +229,7 @@ export function encodeGif(
           clamp(rgb[i * 3 + 2]! + d),
         );
       }
-    return out;
   };
-  interface Frame {
-    data: Uint8Array;
-    delay: number;
-    h: number;
-    transparent: boolean;
-    w: number;
-    x: number;
-    y: number;
-  }
-  const list: Frame[] = [];
-  let prev: Uint8Array | null = null;
-  for (let f = 0; f < frames.length; f++) {
-    const cur = index(frames[f]!);
-    if (!prev) {
-      list.push({ x: 0, y: 0, w, h, data: cur, delay: delays[f]!, transparent: false });
-      prev = cur;
-      continue;
-    }
-    let x0 = w;
-    let y0 = h;
-    let x1 = -1;
-    let y1 = -1;
-    for (let i = 0; i < cur.length; i++)
-      if (cur[i] !== prev[i]) {
-        const x = i % w;
-        const y = (i / w) | 0;
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-      }
-    if (x1 < 0) {
-      list[list.length - 1]!.delay += delays[f]!;
-      continue;
-    }
-    const fw = x1 - x0 + 1;
-    const fh = y1 - y0 + 1;
-    const data = new Uint8Array(fw * fh);
-    for (let y = 0; y < fh; y++)
-      for (let x = 0; x < fw; x++) {
-        const i = (y0 + y) * w + x0 + x;
-        data[y * fw + x] = cur[i] === prev[i] ? T : cur[i]!;
-      }
-    list.push({ x: x0, y: y0, w: fw, h: fh, data, delay: delays[f]!, transparent: true });
-    prev = cur;
-  }
   const out = new ByteSink();
   out.ascii('GIF89a');
   out.u16(w);
@@ -300,22 +251,75 @@ export function encodeGif(
   out.push(1);
   out.u16(0);
   out.push(0);
-  for (const f of list) {
+  let frames = 0;
+  let durationCs = 0;
+  let delayOffset = 0;
+  let delay = 0;
+  let prev = new Uint8Array(w * h);
+  let cur = new Uint8Array(w * h);
+  await replay((rgb, delayCs) => {
+    durationCs += delayCs;
+    index(rgb, cur);
+    let x0 = 0;
+    let y0 = 0;
+    let fw = w;
+    let fh = h;
+    let data = cur;
+    if (frames > 0) {
+      x0 = w;
+      y0 = h;
+      let x1 = -1;
+      let y1 = -1;
+      for (let i = 0; i < cur.length; i++)
+        if (cur[i] !== prev[i]) {
+          const x = i % w;
+          const y = (i / w) | 0;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      if (x1 < 0) {
+        if (delay + delayCs <= 0xffff) {
+          delay += delayCs;
+          out.setU16(delayOffset, delay);
+          return;
+        }
+        // A GIF delay is 16 bits. Continue a longer hold on one transparent pixel.
+        x0 = 0;
+        y0 = 0;
+        x1 = 0;
+        y1 = 0;
+      }
+      fw = x1 - x0 + 1;
+      fh = y1 - y0 + 1;
+      // Pack into the previous frame. Each destination is at or before its source.
+      data = prev.subarray(0, fw * fh);
+      for (let y = 0; y < fh; y++)
+        for (let x = 0; x < fw; x++) {
+          const i = (y0 + y) * w + x0 + x;
+          data[y * fw + x] = cur[i] === prev[i] ? T : cur[i]!;
+        }
+    }
     out.push(0x21);
     out.push(0xf9);
     out.push(4);
-    out.push(f.transparent ? 0x05 : 0x04);
-    out.u16(Math.min(65535, f.delay));
+    out.push(frames > 0 ? 0x05 : 0x04);
+    delayOffset = out.n;
+    delay = delayCs;
+    out.u16(delay);
     out.push(T);
     out.push(0);
     out.push(0x2c);
-    out.u16(f.x);
-    out.u16(f.y);
-    out.u16(f.w);
-    out.u16(f.h);
+    out.u16(x0);
+    out.u16(y0);
+    out.u16(fw);
+    out.u16(fh);
     out.push(0);
-    lzw(f.data, out);
-  }
+    lzw(data, out);
+    [prev, cur] = [cur, prev];
+    frames++;
+  });
   out.push(0x3b);
-  return { bytes: out.bytes(), frames: list.length };
+  return { bytes: out.bytes(), frames, width: w, height: h, durationMs: durationCs * 10 };
 }

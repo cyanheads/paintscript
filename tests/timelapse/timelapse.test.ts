@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { journalOf } from '../../src/journal/journal.js';
 import { Painting } from '../../src/painting/painting.js';
@@ -28,6 +29,10 @@ describe('renderTimelapse', () => {
     expect(film.frames).toBeLessThanOrEqual(21);
     // first frame 0.4 s, painting frames 0.1 s each, the finished painting held 2 s
     expect(film.durationMs).toBe(400 + (21 - 2) * 100 + 2000);
+    // Byte-for-byte fixture from the original whole-sequence encoder.
+    expect(createHash('sha256').update(film.bytes).digest('hex')).toBe(
+      '6a1ede4aa954823a0bded770c1a6a1a1b5cbea548d0906d8ec93544d1197f325',
+    );
   });
 
   it('films the painting under its own surface', async () => {
@@ -41,16 +46,28 @@ describe('renderTimelapse', () => {
 
   it('rejects options out of range', async () => {
     const j = await journal();
-    for (const o of [{ width: 8 }, { frames: 1 }, { frames: 2.5 }, { fps: 0 }, { hold: 61 }])
+    for (const o of [
+      { width: 8 },
+      { width: 2049 },
+      { frames: 1 },
+      { frames: 2.5 },
+      { frames: 1001 },
+      { fps: 0 },
+      { hold: 61 },
+    ])
       await expect(renderTimelapse(j, o)).rejects.toMatchObject({ code: 'invalid_options' });
   });
 
-  it('refuses more frames than it can hold at the size asked for', async () => {
-    const j = await journal();
-    const large = { ...j, header: { ...j.header, width: 800, height: 600 } };
-    await expect(renderTimelapse(large, { width: 800, frames: 1000 })).rejects.toMatchObject({
-      code: 'invalid_options',
-      message: expect.stringMatching(/1000 frames at 800×600 px .* at most 745 frames/),
+  it('films a sparse journal beyond 1 GiB of requested RGB frames', async () => {
+    const p = await Painting.create({ width: 800, height: 600, texture: 'smooth', seed: 4 });
+    p.run("stroke({ path: [[100, 100]], brush: { type: 'round', width: 24 }, color: '#c94f2a' })");
+    const film = await renderTimelapse(journalOf(p), { width: 800, frames: 1000 });
+    // The one stroke supplies a frame, then the identical final hold extends it.
+    expect(film).toMatchObject({
+      width: 800,
+      height: 600,
+      frames: 2,
+      durationMs: 3450,
     });
   });
 });
