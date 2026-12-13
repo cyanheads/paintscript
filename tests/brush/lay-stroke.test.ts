@@ -116,6 +116,96 @@ describe('layStroke', () => {
     expect(c.baseH[i]!).toBeGreaterThan(c.weave[i]!);
   });
 
+  it('keeps every band finite when an empty strand first touches wet paint at zero pressure', () => {
+    const c = fresh(7, 'smooth');
+    const brush = { type: 'flat', width: 16, streak: 0, splay: 0 } as const;
+    const pass = {
+      path: [
+        [8, 32],
+        [56, 32],
+      ],
+      brush,
+      color: red,
+    };
+    layStroke(c, pass);
+    const still = c.V.slice();
+    expect(layStroke(c, { path: pass.path, brush, pressure: 0 })).toMatchObject({
+      bbox: null,
+      pickedUp: 0,
+    });
+    expect(c.V).toEqual(still);
+    const finite = () => {
+      for (const band of [c.V, c.K, c.S, c.baseH, c.baseR])
+        expect(band.every(Number.isFinite)).toBe(true);
+    };
+    layStroke(c, {
+      brush: { ...brush, width: 10 },
+      path: [
+        [15, 32, 0],
+        [50, 32, 1],
+      ],
+    });
+    finite();
+    c.dry();
+    finite();
+    layStroke(c, { ...pass, color: white });
+    finite();
+  });
+
+  it('keeps a bristle in each narrow fan tuft and separates wide tufts', () => {
+    for (const width of [1, 2, 3, 4, 5, 6, 7, 8, 48]) {
+      const c = fresh(7, 'smooth');
+      const result = layStroke(c, {
+        path: [
+          [8, 50],
+          [156, 50],
+        ],
+        brush: { type: 'fan', width, splay: 0, streak: 0 },
+        color: white,
+        pressure: 1,
+        load: 1,
+      });
+      expect(result.covered).toBeGreaterThan(0);
+      if (width === 48) {
+        // A dry channel flanked on both sides by paint distinguishes the fan from a flat.
+        const across = Array.from({ length: width }, (_, i) => painted(c, 80, i + 26));
+        expect(across.some((wet, i) => !wet && across[i - 1] && across[i + 1])).toBe(true);
+      }
+    }
+  });
+
+  it('scumbles the tops of dried knife marks only when relief contact is requested', () => {
+    const pass = (relief: number) => {
+      const c = fresh(7, 'smooth');
+      layStroke(c, {
+        path: [
+          [100, 10],
+          [100, 90],
+        ],
+        brush: { type: 'knife', width: 6 },
+        load: 1,
+        color: red,
+      });
+      c.dry();
+      layStroke(c, {
+        path: [
+          [30, 50],
+          [170, 50],
+        ],
+        brush: { type: 'flat', width: 22, streak: 0, splay: 0 },
+        color: white,
+        contact: 0.2,
+        relief,
+      });
+      return c;
+    };
+    const plain = pass(0);
+    const raised = pass(1);
+    expect(plain.V[50 * W + 100]).toBe(0);
+    expect(raised.V[50 * W + 100]).toBeGreaterThan(0.1);
+    expect(raised.V[50 * W + 50]).toBe(0);
+  });
+
   it('holds a thin line without dashes', () => {
     for (const width of [2, 3, 4]) {
       const c = fresh();

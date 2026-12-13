@@ -24,6 +24,31 @@ interface ControlPoint {
   y: number;
 }
 
+/**
+ * Length of a bounded canvas vector. Math.hypot rounds differently across engines,
+ * enough to move a sample across a pixel boundary. Preserve the original journals'
+ * rounding: square the larger component, then add the smaller square with one
+ * rounding (as in a fused multiply-add) before taking the square root.
+ */
+export function length2D(x: number, y: number): number {
+  const a = Math.max(Math.abs(x), Math.abs(y));
+  const b = Math.min(Math.abs(x), Math.abs(y));
+  if (b === 0) return a;
+  // Subpixel deltas can be arbitrarily small. Scale by a power of two before squaring.
+  if (a < 2 ** -500) return length2D(a * 2 ** 600, b * 2 ** 600) * 2 ** -600;
+
+  const aa = a * a;
+  const bb = b * b;
+  const sum = aa + bb;
+  const sumError = bb - (sum - aa);
+  // Dekker split (2^27 + 1 for binary64) recovers the low bits lost in b * b.
+  const split = (2 ** 27 + 1) * b;
+  const hi = split - (split - b);
+  const lo = b - hi;
+  const squareError = hi * hi - bb + 2 * hi * lo + lo * lo;
+  return Math.sqrt(sum + (sumError + squareError));
+}
+
 /** Linear interpolation of a coordinate from `a` at `ta` to `b` at `tb`, evaluated at `u`. */
 function interp(a: number, b: number, ta: number, tb: number, u: number): number {
   return ((tb - u) * a + (u - ta) * b) / (tb - ta);
@@ -31,7 +56,7 @@ function interp(a: number, b: number, ta: number, tb: number, u: number): number
 
 /** Centripetal knot interval (α = 0.5) between two points, floored so knots stay strictly increasing. */
 function knotStep(a: ControlPoint, b: ControlPoint): number {
-  return Math.max(1e-4, Math.hypot(b.x - a.x, b.y - a.y) ** 0.5);
+  return Math.max(1e-4, Math.sqrt(length2D(b.x - a.x, b.y - a.y)));
 }
 
 /** Resample a path at 1 px steps. Fewer than 2 samples come back for a path with no length. */
@@ -59,7 +84,7 @@ export function resamplePath(
       i > 0 ? P[i - 1]! : { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y, p: p1.p };
     const p3: ControlPoint =
       i + 2 < P.length ? P[i + 2]! : { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y, p: p2.p };
-    const n = Math.max(2, Math.ceil(Math.hypot(p2.x - p1.x, p2.y - p1.y) * 2));
+    const n = Math.max(2, Math.ceil(length2D(p2.x - p1.x, p2.y - p1.y) * 2));
     if (corners) {
       for (let j = 0; j < n; j++) {
         const t = j / n;
@@ -102,7 +127,7 @@ export function resamplePath(
   for (let i = 0; i < dense.length - 1; i++) {
     const a = dense[i]!;
     const b = dense[i + 1]!;
-    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    const d = length2D(b.x - a.x, b.y - a.y);
     if (d === 0) continue;
     const tx = (b.x - a.x) / d;
     const ty = (b.y - a.y) / d;

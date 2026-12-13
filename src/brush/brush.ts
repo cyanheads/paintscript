@@ -77,6 +77,8 @@ export interface StrokeSpec {
   path: readonly PathPoint[];
   /** Pressure where a path point gives none, 0–1. Pressure near 0 thins round, soft, and filbert brushes to a point. Default 0.7. */
   pressure?: number;
+  /** Sensitivity of light contact to dried paint ridges, 0–1. Default 0 (weave only). */
+  relief?: number;
   /** Solvent in the paint, 0–1: a leaner, more transparent film that picks up more. Default 0. */
   thinner?: number;
 }
@@ -85,8 +87,10 @@ export interface StrokeSpec {
 export interface StrokeResult {
   /** Pixels the stroke changed (x1, y1 exclusive), or null if it changed none. */
   bbox: PixelRect | null;
-  /** Pixels that took paint. */
+  /** Pixels with at least one deposit of 0.004 or more. */
   covered: number;
+  /** True for any deposit, even when no pixel crosses the coverage threshold. */
+  deposited: boolean;
   /** Share of the footprint the bristles passed over that took no paint (0–1). */
   gaps: number;
   /** Path length in px (0 for a dab). */

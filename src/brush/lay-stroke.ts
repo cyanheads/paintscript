@@ -14,7 +14,7 @@ import { NB } from '../color/spectrum.js';
 import { paintOf } from '../paint/kubelka-munk.js';
 import { rng } from '../random/rng.js';
 import type { BrushType, StrokeResult, StrokeSpec } from './brush.js';
-import { type PathPoint, type PathSample, resamplePath } from './path.js';
+import { length2D, type PathPoint, type PathSample, resamplePath } from './path.js';
 
 /** Hooks around one stroke. */
 export interface LayOptions {
@@ -82,6 +82,9 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
   const splay = br.splay ?? (soft || knife ? 0 : 0.2);
   const thinner = st.thinner ?? 0;
   const contactCap = st.contact ?? 1;
+  const relief = st.relief ?? 0;
+  const reachPx = Math.max(1, Math.round(w / 2));
+  const film = (i: number) => canvas.baseH[i]! - weave[i]!;
   const lean = 1 - 0.85 * thinner;
 
   // a one-point path, or one with no length, is a dab
@@ -204,7 +207,7 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
   const ry1 = Math.min(H, Math.ceil(maxY + reach) + 1);
   const length = dab ? 0 : Ltot;
   if (rx0 >= rx1 || ry0 >= ry1)
-    return { bbox: null, covered: 0, gaps: 0, mixed: 0, pickedUp: 0, length };
+    return { bbox: null, deposited: false, covered: 0, gaps: 0, mixed: 0, pickedUp: 0, length };
   opts.beforeWrite?.({ x0: rx0, y0: ry0, x1: rx1, y1: ry1 });
 
   /** Px swept since the last `shouldStop` poll. */
@@ -251,6 +254,7 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
 
   /** Pick up and deposit for strand s with strength sp at sub-pixel (fx, fy); `rate` scales per-visit amounts. */
   const touch = (fx: number, fy: number, s: number, sp: number, rate: number) => {
+    if (sp <= 0) return;
     const ix = Math.floor(fx);
     const iy = Math.floor(fy);
     const ax = fx - ix;
@@ -311,6 +315,16 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
         } else {
           // a smooth panel has no tops to catch: the film thins evenly and never speckles
           contact = 1 - dryness;
+        }
+        if (relief > 0) {
+          // Compare dried film within a brush radius. A flat coat should feel like bare canvas.
+          const neighbors =
+            film(y * W + Math.max(0, x - reachPx)) +
+            film(y * W + Math.min(W - 1, x + reachPx)) +
+            film(Math.max(0, y - reachPx) * W + x) +
+            film(Math.min(H - 1, y + reachPx) * W + x);
+          const rise = (film(j) - neighbors / 4) / WEAVE_HEIGHT;
+          contact = Math.min(1, Math.max(0, contact + relief * dryness * rise));
         }
       }
       const dd = Math.min(A, rateDd * wt * contact);
@@ -456,8 +470,9 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
           streak *
             (0.05 * (0.5 + 0.5 * Math.sin(kPos * 0.039 + eR)) +
               0.035 * Math.sin(kPos * 0.19 + eL) * Math.sin(kPos * 0.067 + eR)));
-      // align cross-section sampling to an integer multiple of N so every strand gets the same visit count
-      const subAcross = Math.max(1, Math.ceil(wEff / N / aoStep));
+      /** Give every strand equal visits. Two samples both miss the central 44% of a fan tuft. */
+      const samples = Math.max(1, Math.ceil(wEff / N / aoStep));
+      const subAcross = type === 'fan' && samples === 2 ? 3 : samples;
       const sliceStep = wEff / (N * subAcross);
       const sliceRate = BASE_VISITS * sliceStep * alongFactor;
       const totalSamples = N * subAcross;
@@ -486,7 +501,7 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
       const wEff = w * widthFactor(type, pr);
       const next = k + 1 < pts.length ? pts[k + 1] : undefined;
       // subdivide sharp bends (to prevent outer-edge pinholes) and the steep start/end curve of rounded caps
-      const dtheta = next ? Math.hypot(next.tx - q.tx, next.ty - q.ty) : 0;
+      const dtheta = next ? length2D(next.tx - q.tx, next.ty - q.ty) : 0;
       const nearRoundedTip = rounded && (q.s < 4 || (end === 'lift' && Ltot - q.s < 4));
       const bendSub = next ? Math.ceil((1 + (wEff / 2) * dtheta) / 1.1) : 1;
       const sub = next ? Math.min(32, Math.max(1, bendSub, nearRoundedTip ? 4 : 1)) : 1;
@@ -515,7 +530,7 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
             break;
           }
         }
-        const tn = m === 0 ? 1 : Math.hypot(sm.tx, sm.ty) || 1;
+        const tn = m === 0 ? 1 : length2D(sm.tx, sm.ty) || 1;
         sweepSlice(sm.x, sm.y, sm.tx / tn, sm.ty / tn, prm, k + f, alongFactor, wm);
       }
     }
@@ -524,6 +539,7 @@ export function layStroke(canvas: Canvas, st: StrokeSpec, opts: LayOptions = {})
   const laid = ownLaid + carriedLaid;
   return {
     bbox: bx1 < 0 ? null : { x0: bx0, y0: by0, x1: bx1 + 1, y1: by1 + 1 },
+    deposited: laid > 0,
     covered,
     gaps: visited > 0 ? 1 - visitedPainted / visited : 0,
     mixed: laid + priorWet > 0 ? (priorWet + carriedLaid) / (priorWet + laid) : 0,
