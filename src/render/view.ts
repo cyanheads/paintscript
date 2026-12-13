@@ -1,21 +1,33 @@
 /**
- * @fileoverview Views for looking at a painting: a region scaled to fit a maximum side,
- * in one of five modes (the painting, squinted, its values, its relief, its wet paint),
- * under a matte, satin, or varnished surface, with an optional grid.
+ * @fileoverview Views of a painting and its reference, scaled to fit a maximum side
+ * with an optional grid.
  * @module render/view
  */
 
 import { fail, optEnum, options, optNumber, shown } from '../arguments.js';
 import type { Canvas, PixelRect } from '../canvas/canvas.js';
 import { linearRgbToOklab, oklabToLinearRgb } from '../color/oklab.js';
+import { NB } from '../color/spectrum.js';
 import { linearToByte } from '../color/srgb.js';
+import type { Reference } from '../reference/reference.js';
 import { type RgbImage, SURFACES, type Surface, shadePixel } from './render.js';
 
-/** What a view shows. */
-export type ViewMode = 'color' | 'squint' | 'value' | 'relief' | 'wet';
-
 /** Every view mode, for validation. */
-export const VIEW_MODES: readonly ViewMode[] = ['color', 'squint', 'value', 'relief', 'wet'];
+export const VIEW_MODES = [
+  'color',
+  'squint',
+  'value',
+  'relief',
+  'wet',
+  'reference',
+  'difference',
+] as const;
+
+/**
+ * Reference shows the placed image. Difference shows unlit OKLab distance as linear
+ * grayscale (0 black, 1 or more white). Both mark padding with a purple checkerboard.
+ */
+export type ViewMode = (typeof VIEW_MODES)[number];
 
 /** A canvas rectangle as callers give it: origin and size in canvas px. */
 export interface Region {
@@ -34,7 +46,7 @@ export interface ViewOptions {
   mode?: ViewMode;
   /** Default: the whole canvas. Clipped to the canvas. */
   region?: Region;
-  /** Default: the painting's surface. */
+  /** Default: the painting's surface. Ignored for reference and difference. */
   surface?: Surface;
   /** Whole-number enlargement factor (≥ 1); each canvas pixel draws as a `zoom` × `zoom` block, still capped by `maxSide`. Default 1. */
   zoom?: number;
@@ -110,14 +122,33 @@ export function readViewOptions(
   };
 }
 
-/**
- * Render a view of the canvas from options already checked by `readViewOptions`.
- * Throws nothing: a region off the canvas renders the whole canvas.
- */
-export function renderView(c: Canvas, opts: ViewOptions & { surface: Surface }): View {
+/** Validate reference views even when replay or the view limit skips rendering. */
+export function checkViewReference(
+  mode: ViewMode | undefined,
+  ref: Reference | undefined,
+  rect: PixelRect,
+  where: string,
+): void {
+  if (mode !== 'reference' && mode !== 'difference') return;
+  if (!ref)
+    fail(
+      'no_reference',
+      where,
+      `mode "${mode}" needs a reference image. Create the painting with a reference.`,
+    );
+  ref.overlap(rect, where);
+}
+
+/** Render a view from checked options. Reference modes require a reference overlapping the region. */
+export function renderView(
+  c: Canvas,
+  opts: ViewOptions & { surface: Surface },
+  ref?: Reference,
+): View {
   const mode = opts.mode ?? 'color';
   const { surface } = opts;
   const region = clipRegion(c, opts.region) ?? { x: 0, y: 0, w: c.width, h: c.height };
+  checkViewReference(mode, ref, regionToRect(region), 'view()');
   const maxSide = opts.maxSide ?? 1024;
   const zoom = opts.zoom ?? 1;
   const long = Math.max(region.w, region.h);
@@ -129,9 +160,24 @@ export function renderView(c: Canvas, opts: ViewOptions & { surface: Surface }):
   const oh = Math.max(1, Math.round(region.h * scale));
   const rgb = new Uint8Array(ow * oh * 3);
   const px = new Float64Array(3);
+  const spectrum = new Float32Array(NB);
   const lin = new Float64Array(ow * oh * 3);
   const sampleAt = (x: number, y: number) => {
-    if (mode === 'wet') {
+    if (mode === 'reference' || mode === 'difference') {
+      if (mode === 'reference') {
+        if (ref!.readPixel(x, y, px)) return;
+      } else {
+        const d = ref!.distanceAt(c, x, y, spectrum);
+        if (d !== null) {
+          px.fill(Math.min(1, d));
+          return;
+        }
+      }
+      const tint = ((x >> 3) ^ (y >> 3)) & 1 ? 0.25 : 0.12;
+      px[0] = tint;
+      px[1] = tint * 0.5;
+      px[2] = tint * 1.5;
+    } else if (mode === 'wet') {
       const v = c.V[y * c.width + x]!;
       const t = Math.min(1, v / 0.6) ** 0.7;
       px[0] = 0.02 + 0.1 * t;

@@ -95,6 +95,14 @@ export function shadePixel(
   out[2] = Math.max(0, b) * shade + sp;
 }
 
+/** Sample the same rounded, clamped point as at(), with the finish and quantization of the PNG. */
+export function litAt(canvas: Canvas, x: number, y: number, surface: Surface): string {
+  const i = canvas.indexAt(x, y);
+  const rgb = new Float64Array(3);
+  shadePixel(canvas, i % canvas.width, Math.floor(i / canvas.width), 'color', surface, rgb);
+  return `#${Array.from(rgb, (c) => linearToByte(c).toString(16).padStart(2, '0')).join('')}`;
+}
+
 /** Render every canvas pixel to 8-bit RGB, lit, under `surface`. */
 export function render(c: Canvas, surface: Surface): RgbImage {
   const { width, height } = c;
