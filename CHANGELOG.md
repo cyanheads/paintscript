@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-13 · ⚠️ Breaking
+
+Save brushwork for later passages, skim dried ridges and compare a painting with its reference. Replays match across Bun and Node on all six examples.
+
 ## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-06 · ⚠️ Breaking
 
 Centripetal brush paths, rounded caps, smooth soft rims, irregular linen weave and paper texture, view zoom and options-first show()/diff(), CLI run --from, and stricter color, PNG, and journal checks.
