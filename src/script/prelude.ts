@@ -27,12 +27,27 @@ export const PRELUDE = `(() => {
   const define = (name, value) =>
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
 
+  // Store only source. Compile in the guest's global scope, never in this closure.
+  const build = (source) => Function('"use strict"; return (' + source + '\\n)')();
+  const sourceOf = Function.prototype.toString;
+  define('helper', (name, fn) => {
+    if (name === undefined && fn === undefined) return call('helper', []);
+    if (fn === undefined) return build(call('helper', [name]));
+    if (typeof fn !== 'function') throw new TypeError('helper(): pass a function or arrow function');
+    const source = sourceOf.call(fn);
+    let saved;
+    try { saved = build(source); }
+    catch { throw new TypeError('helper(): use a standalone function or arrow function'); }
+    call('helper', [name, source]);
+    return saved;
+  });
   define('brush', (name, spec) => call('brush', [name, spec]));
   define('stroke', (spec) => call('stroke', [spec]));
   define('mix', (...parts) => call('mix', parts));
   define('palette', (name, color) => call('palette', [name, color]));
   define('dry', (region) => { call('dry', [region]); });
   define('at', (x, y) => call('at', [x, y]));
+  define('lit', (x, y) => call('lit', [x, y]));
   define('wet', (x, y) => call('wet', [x, y]));
   define('height', (x, y) => call('height', [x, y]));
   define('diff', (region, options) => call('diff', [region, options]));

@@ -1,5 +1,5 @@
 /**
- * @fileoverview A painting session: one canvas, the brushes and palette colors its
+ * @fileoverview A painting session: one canvas, the brushes, helpers and colors its
  * scripts named, and the runs committed so far. Each run executes one script in a
  * fresh sandbox and lands whole or not at all. The checkpoint counts committed runs;
  * reverting walks back through each run's saved tiles, or replays the kept scripts on
@@ -7,7 +7,6 @@
  * @module painting/painting
  */
 
-import type { QuickJSWASMModule } from 'quickjs-emscripten-core';
 import { number, oneOf, point } from '../arguments.js';
 import type { BrushSpec } from '../brush/brush.js';
 import { Canvas, type PixelRect, TEXTURES, type Texture, unionRect } from '../canvas/canvas.js';
@@ -21,7 +20,7 @@ import {
   Reference,
   type ReferenceFit,
 } from '../reference/reference.js';
-import { type RgbImage, render, SURFACES, type Surface } from '../render/render.js';
+import { litAt, type RgbImage, render, SURFACES, type Surface } from '../render/render.js';
 import {
   clipRegion,
   type Region,
@@ -197,9 +196,7 @@ export interface RevertResult {
   runsRemoved: number;
 }
 
-interface Before {
-  brushes: Names['brushes'];
-  palette: Names['palette'];
+interface Before extends Names {
   strokeTotal: number;
 }
 
@@ -208,14 +205,7 @@ interface Committed extends RunEntry {
   undo: TileUndo | null;
 }
 
-interface Execution {
-  /** Session state as the run found it, restored on rollback. */
-  before: Before;
-  outcome: ScriptOutcome;
-  session: RunSession;
-  stop: 'cancelled' | 'strokes' | 'time' | undefined;
-  undo: TileUndo;
-}
+type Stop = 'cancelled' | 'time' | 'strokes' | undefined;
 
 const DEFAULT_GROUND = '#8c8377';
 const DEFAULT_SIZE = { width: 1200, height: 900 };
@@ -229,6 +219,9 @@ const NOISE_STREAM = 0x6e6f6973;
 /** Set by `Painting`'s static block; read through `canvasOf`. */
 let peekCanvas: (p: Painting) => Canvas;
 
+/** Replay already-selected CLI history without changing the budgets for new passages. */
+export let replayForCli: (p: Painting, run: { code: string; label?: string | undefined }) => void;
+
 /** One painting and its history. Create with `Painting.create`. */
 export class Painting {
   readonly width: number;
@@ -241,13 +234,15 @@ export class Painting {
   readonly reference: ReferenceInfo | null;
   private readonly groundR: Float32Array;
   private readonly ref: Reference | undefined;
-  private readonly qjs: QuickJSWASMModule;
-  private readonly names: Names = { brushes: new Map(), palette: new Map() };
+  private readonly qjs: Awaited<ReturnType<typeof loadQuickJS>>;
+  private readonly names: Names = { brushes: new Map(), palette: new Map(), helpers: new Map() };
+  private running = false;
   private canvas: Canvas;
   private runs: Committed[] = [];
 
   static {
     peekCanvas = (p) => p.canvas;
+    replayForCli = (p, run) => p.rerun(run.code, run.label, undefined, false);
   }
 
   private constructor(init: {
@@ -255,7 +250,7 @@ export class Painting {
     height: number;
     limits: PaintingLimits;
     pxPerMm: number;
-    qjs: QuickJSWASMModule;
+    qjs: Awaited<ReturnType<typeof loadQuickJS>>;
     ref: { info: ReferenceInfo; sampler: Reference } | undefined;
     seed: number;
     surface: Surface;
@@ -272,7 +267,12 @@ export class Painting {
     this.groundR = init.ground;
     this.qjs = init.qjs;
     this.ref = init.ref?.sampler;
-    this.reference = init.ref?.info ?? null;
+    this.reference = init.ref
+      ? Object.freeze({
+          ...init.ref.info,
+          placement: Object.freeze({ ...init.ref.info.placement }),
+        })
+      : null;
     this.canvas = this.freshCanvas();
   }
 
@@ -351,7 +351,12 @@ export class Painting {
 
   /** Brushes the scripts have named. */
   get brushes(): Record<string, BrushSpec> {
-    return Object.fromEntries(this.names.brushes);
+    return Object.fromEntries([...this.names.brushes].map(([key, spec]) => [key, { ...spec }]));
+  }
+
+  /** Sources of named script functions, without a live guest context. */
+  get helpers(): Record<string, string> {
+    return Object.fromEntries(this.names.helpers);
   }
 
   /** Palette colors the scripts have named. */
@@ -372,57 +377,47 @@ export class Painting {
         `The painting is at checkpoint ${previous}, not ${options.expectCheckpoint}; look at it before running again.`,
       );
     const started = performance.now();
-    const x = this.execute(code, {
-      render: true,
-      timeMs: this.limits.timeMs,
-      strokes: this.limits.strokes,
-      cancelled: options.cancelled,
-      onStroke: options.onStroke,
+    return this.execute(code, options, 'run', (session, status, willCommit) => {
+      const ms = performance.now() - started;
+      if (
+        status.status === 'completed' &&
+        session.views.length === 0 &&
+        options.defaultView !== false &&
+        session.touched
+      )
+        session.views.push(
+          renderView(this.canvas, { region: this.padded(session.touched), surface: this.surface }),
+        );
+      const review = reviewStrokes(session.strokes);
+      const report: RunReport = {
+        checkpoint: previous + Number(willCommit),
+        previousCheckpoint: previous,
+        dryRun: options.dryRun === true,
+        log: session.log.join(''),
+        logTruncated: session.logTruncated,
+        views: session.views,
+        viewsDropped: session.viewsDropped,
+        stats: {
+          strokes: session.strokes.length,
+          emptyStrokes: session.strokes.filter((s) => !s.deposited).length,
+          dries: session.dries,
+          ms: Math.round(ms),
+          wetShare: this.canvas.wetShare(),
+          ...strokeSpreads(session.strokes),
+        },
+        review,
+        observations: observe(session.strokes, review),
+      };
+      return { ...report, ...status };
     });
-    const ms = performance.now() - started;
-    const { session } = x;
-    const status = statusOf(x);
-    if (
-      status.status === 'completed' &&
-      session.views.length === 0 &&
-      options.defaultView !== false &&
-      session.touched
-    )
-      session.views.push(
-        renderView(this.canvas, { region: this.padded(session.touched), surface: this.surface }),
-      );
-    const review = reviewStrokes(session.strokes);
-    const report: RunReport = {
-      checkpoint: previous,
-      previousCheckpoint: previous,
-      dryRun: options.dryRun === true,
-      log: session.log.join(''),
-      logTruncated: session.logTruncated,
-      views: session.views,
-      viewsDropped: session.viewsDropped,
-      stats: {
-        strokes: session.strokes.length,
-        emptyStrokes: session.strokes.filter((s) => s.covered === 0).length,
-        dries: session.dries,
-        ms: Math.round(ms),
-        wetShare: this.canvas.wetShare(),
-        ...strokeSpreads(session.strokes),
-      },
-      review,
-      observations: observe(session.strokes, review),
-    };
-    if (status.status === 'completed' && !options.dryRun) {
-      this.commit(code, options.label, x);
-      report.checkpoint = this.checkpoint;
-    } else this.rollback(x);
-    return { ...report, ...status };
   }
 
   /**
-   * Return to `checkpoint`, removing the runs after it; brushes and palette colors go
+   * Return to `checkpoint`, removing the runs after it. Named brushes, helpers and colors go
    * back with them. Throws `checkpoint_not_found` outside 0 through the current checkpoint.
    */
   revert(checkpoint: number): RevertResult {
+    this.assertIdle();
     if (!Number.isInteger(checkpoint) || checkpoint < 0 || checkpoint > this.checkpoint)
       throw new PaintscriptError(
         'checkpoint_not_found',
@@ -450,6 +445,7 @@ export class Painting {
     this.canvas = this.freshCanvas();
     this.names.brushes.clear();
     this.names.palette.clear();
+    this.names.helpers.clear();
     this.runs = [];
     // these scripts completed here under the limits, so rebuilding them is not held to the clock
     for (const r of kept) this.rerun(r.code, r.label, undefined, false);
@@ -480,19 +476,13 @@ export class Painting {
     onStroke: ((stroke: StrokeEvent) => void) | undefined,
     limited: boolean,
   ): void {
-    const x = this.execute(code, {
-      render: false,
-      timeMs: limited ? this.limits.timeMs : Number.POSITIVE_INFINITY,
-      strokes: limited ? this.limits.strokes : Number.POSITIVE_INFINITY,
-      cancelled: undefined,
-      onStroke,
-    });
-    const status = statusOf(x);
-    if (status.status === 'completed') {
-      this.commit(code, label, x);
-      return;
-    }
-    this.rollback(x);
+    const status = this.execute(
+      code,
+      { ...(label !== undefined && { label }), ...(onStroke && { onStroke }) },
+      limited ? 'replay' : 'rebuild',
+      (_, result) => result,
+    );
+    if (status.status === 'completed') return;
     const run = this.checkpoint + 1;
     if (status.status === 'budget_exceeded') {
       const key = LIMIT_KEYS[status.limit];
@@ -514,13 +504,17 @@ export class Painting {
    */
   view(options: ViewOptions = {}): View {
     const { region, ...rest } = options;
-    // a view is never larger than its region, so a caller's maxSide has no upper bound
+    // The script-side maxSide cap does not apply to host calls.
     const view = readViewOptions(rest, 'view()', Number.POSITIVE_INFINITY);
-    return renderView(this.canvas, {
-      ...view,
-      ...(region && { region: this.clip(region) }),
-      surface: view.surface ?? this.surface,
-    });
+    return renderView(
+      this.canvas,
+      {
+        ...view,
+        ...(region && { region: this.clip(region) }),
+        surface: view.surface ?? this.surface,
+      },
+      this.ref,
+    );
   }
 
   /** The painting at full resolution, by default under its own surface. Throws `invalid_options` for a surface it does not know. */
@@ -534,6 +528,12 @@ export class Painting {
     return describeSpectrum(
       this.canvas.reflectanceAt(this.canvas.indexAt(px, py), new Float32Array(NB)),
     );
+  }
+
+  /** Hex sRGB of one lit pixel, as it appears in image() on the painting's surface. */
+  lit(x: number, y: number): string {
+    const [px, py] = point([x, y], 'lit()');
+    return litAt(this.canvas, px, py, this.surface);
   }
 
   /** Share of the canvas holding wet paint. */
@@ -571,24 +571,35 @@ export class Painting {
     return new Canvas(this.width, this.height, this.groundR, this.seed, this.texture);
   }
 
-  /** Run a script against the live canvas. A host failure (a bug, not a script error) rolls the run back and rethrows. */
-  private execute(
+  private assertIdle() {
+    if (this.running)
+      throw new PaintscriptError(
+        'canvas_changed',
+        'A passage is in progress. Wait for it to finish before changing the painting.',
+      );
+  }
+
+  /** Run and build the result inside one transaction, including caller hooks and rendering. */
+  private execute<T>(
     code: string,
-    o: {
-      cancelled: (() => boolean) | undefined;
-      onStroke: ((stroke: StrokeEvent) => void) | undefined;
-      render: boolean;
-      strokes: number;
-      timeMs: number;
-    },
-  ): Execution {
+    options: RunOptions,
+    mode: 'run' | 'replay' | 'rebuild',
+    finish: (session: RunSession, status: RunStatus, willCommit: boolean) => T,
+  ): T {
+    this.assertIdle();
     const before = this.before();
     const undo = new TileUndo(this.canvas);
     // the clock only decides whether a run may finish; it never reaches the painting
-    const deadline = performance.now() + o.timeMs;
+    const deadline =
+      mode === 'rebuild' ? Number.POSITIVE_INFINITY : performance.now() + this.limits.timeMs;
     let stop: 'cancelled' | 'time' | undefined;
     const stopped = () => {
-      stop ??= performance.now() > deadline ? 'time' : o.cancelled?.() ? 'cancelled' : undefined;
+      stop ??=
+        performance.now() > deadline
+          ? 'time'
+          : mode === 'run' && options.cancelled?.()
+            ? 'cancelled'
+            : undefined;
       return stop !== undefined;
     };
     const session = new RunSession({
@@ -596,45 +607,54 @@ export class Painting {
       names: this.names,
       undo,
       reference: this.ref,
-      limits: { ...this.limits, strokes: o.strokes },
-      render: o.render,
+      limits:
+        mode === 'rebuild' ? { ...this.limits, strokes: Number.POSITIVE_INFINITY } : this.limits,
+      render: mode === 'run',
       surface: this.surface,
-      onStroke: o.onStroke,
+      onStroke: options.onStroke,
       stopped,
     });
-    const outcome = runScript(this.qjs, {
-      code,
-      prelude: PRELUDE,
-      config: JSON.stringify({
-        seed: hashSeed(this.seed, this.runs.length + 1),
-        noiseSeed: hashSeed(this.seed, NOISE_STREAM),
-        width: this.width,
-        height: this.height,
-        pxPerMm: this.pxPerMm,
-        reference: this.ref ? this.ref.placement : null,
-      }),
-      host: session.hostFunctions(),
-      memoryBytes: this.limits.memoryBytes,
-      shouldInterrupt: () => session.halted(),
-    });
-    const x: Execution = {
-      before,
-      outcome,
-      session,
-      undo,
-      stop: session.strokeCapHit ? 'strokes' : stop,
-    };
-    if (session.hostFailure !== undefined) {
-      this.rollback(x);
-      throw session.hostFailure;
+    this.running = true;
+    let committed = false;
+    try {
+      const outcome = runScript(this.qjs, {
+        code,
+        prelude: PRELUDE,
+        config: JSON.stringify({
+          seed: hashSeed(this.seed, this.runs.length + 1),
+          noiseSeed: hashSeed(this.seed, NOISE_STREAM),
+          width: this.width,
+          height: this.height,
+          pxPerMm: this.pxPerMm,
+          reference: this.ref ? this.ref.placement : null,
+        }),
+        host: session.hostFunctions(),
+        memoryBytes: this.limits.memoryBytes,
+        shouldInterrupt: () => session.halted(),
+      });
+      if (session.hostFailure) throw session.hostFailure.error;
+      const status = statusOf(outcome, session.strokeCapHit ? 'strokes' : stop);
+      const willCommit = status.status === 'completed' && (mode !== 'run' || !options.dryRun);
+      const result = finish(session, status, willCommit);
+      if (willCommit) {
+        this.commit(code, options.label, session, before, undo);
+        committed = true;
+      }
+      return result;
+    } finally {
+      this.running = false;
+      if (!committed) {
+        undo.restore();
+        this.restoreBefore(before);
+      }
     }
-    return x;
   }
 
   private before(): Before {
     return {
       brushes: new Map(this.names.brushes),
       palette: new Map(this.names.palette),
+      helpers: new Map(this.names.helpers),
       strokeTotal: this.canvas.strokeTotal,
     };
   }
@@ -642,22 +662,24 @@ export class Painting {
   private restoreBefore(b: Before) {
     this.names.brushes = new Map(b.brushes);
     this.names.palette = new Map(b.palette);
+    this.names.helpers = new Map(b.helpers);
     this.canvas.strokeTotal = b.strokeTotal;
   }
 
-  private rollback(x: Execution) {
-    x.undo.restore();
-    this.restoreBefore(x.before);
-  }
-
-  private commit(code: string, label: string | undefined, x: Execution) {
+  private commit(
+    code: string,
+    label: string | undefined,
+    session: RunSession,
+    before: Before,
+    undo: TileUndo,
+  ) {
     this.runs.push({
       code,
       ...(label !== undefined && { label }),
-      strokes: x.session.strokes.length,
-      brushwork: x.session.strokes.reduce((s, r) => s + brushwork(r.length, r.width), 0),
-      before: x.before,
-      undo: x.undo,
+      strokes: session.strokes.length,
+      brushwork: session.strokes.reduce((s, r) => s + brushwork(r.length, r.width), 0),
+      before,
+      undo,
     });
     // drop the oldest runs' tiles past the budget; those runs then revert by replay
     let bytes = this.runs.reduce((s, r) => s + (r.undo?.bytes ?? 0), 0);
@@ -690,15 +712,14 @@ export function canvasOf(p: Painting): Canvas {
   return peekCanvas(p);
 }
 
-function statusOf(x: Execution): RunStatus {
+function statusOf(o: ScriptOutcome, stop: Stop): RunStatus {
   /**
    * A halt decides the status whatever the script did afterwards: once one is set the
    * vocabulary stops answering, so a script that swallowed the errors that followed and
    * ran to its end still did not complete.
    */
-  if (x.stop === 'cancelled') return { status: 'cancelled' };
-  if (x.stop) return { status: 'budget_exceeded', limit: x.stop };
-  const o = x.outcome;
+  if (stop === 'cancelled') return { status: 'cancelled' };
+  if (stop) return { status: 'budget_exceeded', limit: stop };
   switch (o.kind) {
     case 'completed':
       return { status: 'completed' };

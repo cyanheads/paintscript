@@ -20,7 +20,7 @@ import {
 } from '../arguments.js';
 import { BRUSH_TYPES, type BrushSpec, STROKE_ENDS, type StrokeSpec } from '../brush/brush.js';
 import { layStroke } from '../brush/lay-stroke.js';
-import type { PathPoint } from '../brush/path.js';
+import { length2D, type PathPoint } from '../brush/path.js';
 import { type Canvas, type PixelRect, unionRect } from '../canvas/canvas.js';
 import { type Color, describeSpectrum, toSpectrum } from '../color/color.js';
 import { linearRgbToSpectrum, NB } from '../color/spectrum.js';
@@ -30,8 +30,9 @@ import { mixSpectra } from '../paint/mix.js';
 import type { StrokeRecord } from '../painting/run-review.js';
 import type { TileUndo } from '../painting/tile-undo.js';
 import type { DiffResult, Reference, ReferenceEdge } from '../reference/reference.js';
-import type { Surface } from '../render/render.js';
+import { litAt, type Surface } from '../render/render.js';
 import {
+  checkViewReference,
   clipRegion,
   type Region,
   readViewOptions,
@@ -42,9 +43,10 @@ import {
 } from '../render/view.js';
 import type { HostFunction } from './sandbox.js';
 
-/** Named things a run can define, kept across runs: brushes and palette colors. */
+/** Named things a run can define, kept across runs: brushes, helpers and palette colors. */
 export interface Names {
   brushes: Map<string, BrushSpec>;
+  helpers: Map<string, string>;
   palette: Map<string, Float32Array>;
 }
 
@@ -102,6 +104,7 @@ const STROKE_KEYS = [
   'paint',
   'path',
   'pressure',
+  'relief',
   'thinner',
 ] as const;
 const BRUSH_KEYS = [
@@ -118,6 +121,8 @@ const MAX_PATH_POINTS = 10_000;
 const MAX_NAME = 64;
 /** Brushes a painting keeps, and palette colors: names live in the host, outside the script's heap cap. */
 const MAX_NAMES = 1000;
+/** Source retained outside the guest heap, in UTF-16 code units across all helper names. */
+const MAX_HELPER_SOURCE = 524_288;
 /** Names an error message lists before it counts the rest. */
 const LISTED_NAMES = 40;
 /** Largest `maxSide` a script's `show()` takes. */
@@ -146,7 +151,7 @@ export class RunSession {
   /** A stroke past the run's cap was refused; the run cannot complete. */
   strokeCapHit = false;
   /** An error engine code threw that is not a caller mistake: a bug, rethrown after the run. */
-  hostFailure: unknown;
+  hostFailure?: { error: unknown };
   private readonly env: SessionEnv;
   private logUsed = 0;
   private viewCalls = 0;
@@ -157,18 +162,23 @@ export class RunSession {
 
   /** True once the run cannot complete: it passed its stroke cap, ran out of time, or was cancelled. */
   halted(): boolean {
-    return this.strokeCapHit || this.env.stopped();
+    return !!this.hostFailure || this.strokeCapHit || this.env.stopped();
   }
 
   /** The functions the prelude reaches through `__host`. */
   hostFunctions(): Record<string, HostFunction> {
     const table: Record<string, (args: unknown[]) => unknown> = {
+      helper: (a) => this.helper(a),
       brush: (a) => this.brush(a),
       stroke: (a) => this.stroke(a),
       mix: (a) => this.mix(a),
       palette: (a) => this.palette(a),
       dry: (a) => this.dry(a),
       at: (a) => this.at(a),
+      lit: (a) => {
+        const [x, y] = point(a, 'lit()');
+        return litAt(this.env.canvas, x, y, this.env.surface);
+      },
       wet: (a) => this.wet(a),
       height: (a) => this.height(a),
       refAt: (a) => this.refAt(a),
@@ -191,11 +201,38 @@ export class RunSession {
           const result = fn(args);
           return result === undefined ? undefined : JSON.stringify(result);
         } catch (err) {
-          if (!(err instanceof PaintscriptError)) this.hostFailure ??= err;
+          if (!(err instanceof PaintscriptError)) this.hostFailure ??= { error: err };
           throw err;
         }
       };
     return out;
+  }
+
+  private helper(args: unknown[]): string | string[] | undefined {
+    const { helpers } = this.env.names;
+    if (!args.length) return [...helpers.keys()];
+    const where = 'helper()';
+    const name = this.name(args[0], where, 'invalid_options');
+    if (args.length === 1) {
+      const source = helpers.get(name);
+      if (source === undefined)
+        fail('invalid_options', where, `no helper named "${name}"${listing(helpers)}`);
+      return source;
+    }
+    const source = args[1];
+    if (typeof source !== 'string') fail('invalid_options', where, 'pass a standalone function');
+    if (!helpers.has(name) && helpers.size >= MAX_NAMES)
+      fail('invalid_options', where, `already at ${MAX_NAMES} helpers, reuse a name`);
+    let size = source.length;
+    for (const [key, value] of helpers) if (key !== name) size += value.length;
+    if (size > MAX_HELPER_SOURCE)
+      fail(
+        'invalid_options',
+        where,
+        `shorten the saved functions to ${MAX_HELPER_SOURCE} UTF-16 code units in total`,
+      );
+    helpers.set(name, source);
+    return undefined;
   }
 
   private brush(args: unknown[]): unknown {
@@ -237,7 +274,7 @@ export class RunSession {
     if (paint) spec.paint = paint;
     const end = optEnum(o, 'end', STROKE_ENDS, where, 'invalid_stroke');
     if (end) spec.end = end;
-    for (const key of ['load', 'pressure', 'thinner', 'contact'] as const) {
+    for (const key of ['load', 'pressure', 'thinner', 'contact', 'relief'] as const) {
       const v = optNumber(o, key, where, 0, 1, 'invalid_stroke');
       if (v !== undefined) spec[key] = v;
     }
@@ -258,9 +295,10 @@ export class RunSession {
     const dx = last[0]! - first[0]!;
     const dy = last[1]! - first[1]!;
     this.strokes.push({
-      angle: dab ? (spec.angle ?? null) : Math.hypot(dx, dy) >= 1 ? Math.atan2(dy, dx) : null,
+      angle: dab ? (spec.angle ?? null) : length2D(dx, dy) >= 1 ? Math.atan2(dy, dx) : null,
       covered: result.covered,
       dab,
+      deposited: result.deposited,
       gaps: result.gaps,
       length: result.length,
       mixed: result.mixed,
@@ -275,7 +313,13 @@ export class RunSession {
       mixed: result.mixed,
       pickedUp: result.pickedUp,
     };
-    this.env.onStroke?.({ ...report, width: brush.width });
+    try {
+      this.env.onStroke?.({ ...report, width: brush.width });
+    } catch (error) {
+      // Callback failures belong to the host even when the callback threw a PaintscriptError.
+      this.hostFailure = { error };
+      throw error;
+    }
     return report;
   }
 
@@ -381,17 +425,22 @@ export class RunSession {
     const [regionArg, optsArg] = splitRegionAndOptions(args);
     const rect = regionArg == null ? undefined : this.region(regionArg, where);
     const view = readViewOptions(optsArg, where, MAX_SHOW_SIDE);
+    checkViewReference(view.mode, this.env.reference, rect ?? this.whole(), where);
     if (this.viewCalls++ >= this.env.limits.views) {
       this.viewsDropped++;
       return;
     }
     if (!this.env.render) return;
     this.views.push(
-      renderView(this.env.canvas, {
-        ...view,
-        ...(rect && { region: rectToRegion(rect) }),
-        surface: view.surface ?? this.env.surface,
-      }),
+      renderView(
+        this.env.canvas,
+        {
+          ...view,
+          ...(rect && { region: rectToRegion(rect) }),
+          surface: view.surface ?? this.env.surface,
+        },
+        this.env.reference,
+      ),
     );
   }
 
@@ -491,7 +540,7 @@ export class RunSession {
       }
       if (i) {
         const q = v[i - 1] as number[];
-        length += Math.hypot(x! - q[0]!, y! - q[1]!);
+        length += length2D(x! - q[0]!, y! - q[1]!);
       }
     }
     if (length > maxLength)

@@ -11,7 +11,7 @@ export const VOCABULARY_DTS = `/**
  * sandbox. There are no imports, timers, I/O, clock, or Math.random; rand() and noise()
  * replay exactly. Coordinates are canvas px, origin top left, y down; angles are
  * radians. A run lands whole or not at all: an uncaught error rolls the canvas back.
- * Brushes and palette colors a run names stay defined for later runs.
+ * Brushes, helpers and palette colors a run names stay defined for later runs.
  */
 
 /**
@@ -85,8 +85,10 @@ interface StrokeOptions {
   thinner?: number;
   /** lift: tapers out (default). taper: thins to a point. stop: ends square, pressed in. flick: tapers long and thin. */
   end?: 'lift' | 'taper' | 'stop' | 'flick';
-  /** How fully the brush meets the surface, 0–1; lower touches only the tops of the canvas weave (scumble, dry brush). Dried paint does not change which tops it catches. Default 1. */
+  /** How fully the brush meets the surface, 0–1; lower touches only the tops of the canvas weave (scumble, dry brush). Default 1. */
   contact?: number;
+  /** 0–1. Light contact follows ridges of dried paint as well as the weave. Default 0 (weave only). */
+  relief?: number;
   /** Straight segments between points instead of a curve. Default false. */
   corners?: boolean;
   /** Direction of a one-point dab. Default about -0.6 rad, varied a little. */
@@ -94,7 +96,7 @@ interface StrokeOptions {
 }
 
 interface StrokeResult {
-  /** Pixels that took paint. */
+  /** Pixels with at least one deposit of 0.004 or more. A thinner wash can still change the image. */
   covered: number;
   /** Share (0–1) of the footprint the bristles passed over that took no paint. */
   gaps: number;
@@ -107,6 +109,12 @@ interface StrokeResult {
   /** Pixels the stroke changed, or null if none. */
   bbox: Region | null;
 }
+
+/** Save a standalone function by source for later passages. Pass captured values as arguments. */
+declare function helper<F extends (...args: never[]) => unknown>(name: string, fn: F): F;
+/** Recreate a saved function in this passage. helper() lists the names. */
+declare function helper(name: string): (...args: unknown[]) => unknown;
+declare function helper(): string[];
 
 /** Define (or replace) a named brush. Returns the name. */
 declare function brush(name: string, spec: BrushSpec): string;
@@ -131,6 +139,8 @@ declare function dry(region?: Region): void;
 
 /** Paint color at a point, unlit (rounded and clamped to the canvas). */
 declare function at(x: number, y: number): Color;
+/** Lit pixel as #rrggbb on the painting's surface, rounded and clamped like at(). */
+declare function lit(x: number, y: number): string;
 /** Wet paint volume at a point: 0 is dry; a fresh full-load stroke leaves about 0.2. */
 declare function wet(x: number, y: number): number;
 /** Surface height at a point: weave plus dried and wet paint (weave peaks near 0.1). */
@@ -167,7 +177,7 @@ declare function diff(options?: DiffOptions): DiffResult;
 declare function diff(region: Region | null | undefined, options?: DiffOptions): DiffResult;
 
 interface ShowOptions {
-  mode?: 'color' | 'squint' | 'value' | 'relief' | 'wet';
+  mode?: 'color' | 'squint' | 'value' | 'relief' | 'wet' | 'reference' | 'difference';
   /** Cap on the image's longest side, 16–4096 px. Default 1024. */
   maxSide?: number;
   /** Whole-number enlargement factor (≥ 1): each canvas pixel draws as a zoom × zoom block, still capped by maxSide. Default 1. */
@@ -182,7 +192,9 @@ interface ShowOptions {
  * Add a view of a region (default: the whole canvas) to the run's result, as it looks
  * at this point in the script. color: the painting lit; squint: blurred, for masses;
  * value: lightness only; relief: the paint's surface in grey; wet: where paint is
- * still wet. At most 4 views per run; more are dropped and counted.
+ * still wet. reference shows the placed image and difference shows unlit OKLab
+ * distance as brightness. Both require an overlapping reference.
+ * At most 4 views per run. More are dropped and counted.
  */
 declare function show(options?: ShowOptions): void;
 declare function show(region: Region | null | undefined, options?: ShowOptions): void;

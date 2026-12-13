@@ -1,4 +1,3 @@
-import type { QuickJSWASMModule } from 'quickjs-emscripten-core';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   type HostFunction,
@@ -7,7 +6,7 @@ import {
   type ScriptRun,
 } from '../../src/script/sandbox.js';
 
-let qjs: QuickJSWASMModule;
+let qjs: Awaited<ReturnType<typeof loadQuickJS>>;
 beforeAll(async () => {
   qjs = await loadQuickJS();
 });
@@ -94,6 +93,41 @@ describe('runScript', () => {
     expect(run('throw "plain"').outcome).toEqual({ kind: 'error', message: 'plain' });
   });
 
+  it.each([
+    ['12n', '12n'],
+    ['undefined', 'undefined'],
+    ['null', 'null'],
+    ['false', 'false'],
+    ['NaN', 'NaN'],
+  ])('reports a thrown or rejected %s', (value, message) => {
+    const expected = { kind: 'error', message };
+    expect(run(`throw ${value}`).outcome).toEqual(expected);
+    expect(run(`Promise.reject(${value}); 0`).outcome).toEqual(expected);
+  });
+
+  it.each([
+    '""',
+    'Symbol("reason")',
+    'new Error()',
+    'Object.create(null)',
+    '({ get message() { throw 1 } })',
+    'Promise.resolve(42)',
+    '({ n: 12n })',
+  ])('always gives a diagnostic for throw %s', (value) => {
+    expect(run(`throw ${value}`).outcome).toMatchObject({
+      kind: 'error',
+      message: expect.stringMatching(/\S/),
+    });
+  });
+
+  it('fails cleanly when even context setup cannot fit the memory budget', () => {
+    expect(run('echo(1)', { memoryBytes: 1 })).toEqual({
+      outcome: { kind: 'out_of_memory' },
+      calls: [],
+    });
+    expect(run('echo(2)').calls).toEqual([[2]]);
+  });
+
   it('stops a runaway loop with an interrupt the script cannot catch', () => {
     let polls = 0;
     const { outcome } = run('try { while (true) {} } catch (e) {}', {
@@ -120,6 +154,36 @@ describe('runScript', () => {
       kind: 'error',
       message: 'late',
       line: 2,
+    });
+  });
+
+  it.each([
+    'Promise.reject(new Error("late")); echo(1)',
+    '(async () => { await 1; throw new Error("late") })(); echo(1)',
+    'Promise.resolve().then(() => { throw new Error("late") }); echo(1)',
+    'const p = Promise.reject(new Error("late")); p.then(() => 0); echo(1)',
+  ])('reports a rejection hidden by a later statement in %s', (code) => {
+    const { calls, outcome } = run(code);
+    expect(calls).toEqual([[1]]);
+    expect(outcome).toMatchObject({ kind: 'error', message: 'late', line: 1 });
+  });
+
+  it('allows handlers attached in a later job, without losing unrelated rejections', () => {
+    const caught = 'const p = Promise.reject(1); Promise.resolve().then(() => p.catch(echo));';
+    expect(run(caught)).toEqual({ outcome: { kind: 'completed' }, calls: [[1]] });
+    expect(run(`${caught} Promise.reject(2); 0`).outcome).toEqual({ kind: 'error', message: '2' });
+    expect(run('(async () => { try { await Promise.reject(3) } catch {} })()').outcome).toEqual({
+      kind: 'completed',
+    });
+  });
+
+  it('rejects a pending completion promise once the last job has run', () => {
+    expect(run('(async () => { await 1; await new Promise(() => {}) })()').outcome).toEqual({
+      kind: 'error',
+      message: expect.stringMatching(/pending/i),
+    });
+    expect(run('new Promise(resolve => Promise.resolve().then(resolve))').outcome).toEqual({
+      kind: 'completed',
     });
   });
 

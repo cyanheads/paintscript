@@ -6,26 +6,17 @@
  * @module script/sandbox
  */
 
-import {
-  newQuickJSWASMModuleFromVariant,
-  type QuickJSContext,
-  type QuickJSHandle,
-  type QuickJSWASMModule,
-} from 'quickjs-emscripten-core';
+import { readFile } from 'node:fs/promises';
+import { newRuntime } from './quickjs.js';
 
-/** File name the script is evaluated under; error locations are read from its stack frames. */
-const SCRIPT_FILE = 'passage.js';
-const PRELUDE_FILE = 'prelude.js';
-const STACK_BYTES = 512 * 1024;
+let compiled: Promise<WebAssembly.Module> | undefined;
 
-let quickjs: Promise<QuickJSWASMModule> | undefined;
-
-/** The WebAssembly interpreter, compiled once per process. */
-export function loadQuickJS(): Promise<QuickJSWASMModule> {
-  // a dynamic import: the variant's types describe its CommonJS build, and the loader
-  // unwraps whichever module shape the runtime resolves
-  quickjs ??= newQuickJSWASMModuleFromVariant(import('@jitl/quickjs-ng-wasmfile-release-sync'));
-  return quickjs;
+/** Load and compile the interpreter once, outside the passage's time budget. */
+export function loadQuickJS(): Promise<WebAssembly.Module> {
+  compiled ??= readFile(new URL(import.meta.resolve('quickjs-wasi/quickjs.wasm'))).then((bytes) =>
+    WebAssembly.compile(bytes),
+  );
+  return compiled;
 }
 
 /** A host function: one JSON array of arguments in, a JSON value (or nothing) out. May throw. */
@@ -55,92 +46,64 @@ export type ScriptOutcome =
   | { kind: 'out_of_memory' };
 
 /** Run a script to completion, an uncaught error, an interrupt, or the memory cap. */
-export function runScript(qjs: QuickJSWASMModule, run: ScriptRun): ScriptOutcome {
-  const rt = qjs.newRuntime();
-  rt.setMemoryLimit(run.memoryBytes);
-  rt.setMaxStackSize(STACK_BYTES);
-  const vm = rt.newContext();
-  try {
-    installHost(vm, run);
-    const prelude = vm.evalCode(run.prelude, PRELUDE_FILE);
-    if (prelude.error) {
-      const dumped: unknown = vm.dump(prelude.error);
-      prelude.error.dispose();
-      throw new Error(`prelude failed: ${JSON.stringify(dumped)}`);
-    }
-    prelude.value.dispose();
-
-    // armed only for the script, so the prelude always finishes
-    let interrupted = false;
-    rt.setInterruptHandler(() => {
-      if (run.shouldInterrupt()) interrupted = true;
-      return interrupted;
-    });
-    const result = vm.evalCode(run.code, SCRIPT_FILE);
-    if (result.error) return failure(vm, result.error, interrupted);
-    const rejection = settle(vm, result.value);
-    if (rejection) return failure(vm, rejection, interrupted);
-    return interrupted ? { kind: 'interrupted' } : { kind: 'completed' };
-  } finally {
-    vm.dispose();
-    rt.dispose();
+export function runScript(module: WebAssembly.Module, run: ScriptRun): ScriptOutcome {
+  const vm = newRuntime(module, run);
+  const { q } = vm;
+  if (run.memoryBytes <= q.qjs_get_allocated_size()) return { kind: 'out_of_memory' };
+  q.qjs_set_memory_limit(Math.min(run.memoryBytes, 0xffffffff));
+  const prelude = vm.evaluate(run.prelude, 'prelude.js');
+  if (q.qjs_is_exception(prelude)) {
+    const problem = failure(vm, q.qjs_get_exception());
+    if (problem.kind === 'out_of_memory') return problem;
+    throw new Error(`prelude failed: ${JSON.stringify(problem)}`);
   }
+  q.qjs_free_value(prelude);
+
+  q.qjs_set_promise_rejection_handler(1);
+  q.qjs_set_interrupt_handler(1);
+  const result = vm.evaluate(run.code, 'passage.js');
+  if (q.qjs_is_exception(result)) return failure(vm, q.qjs_get_exception());
+  while (q.qjs_is_job_pending()) {
+    if (q.qjs_execute_pending_job() < 0) return failure(vm, q.qjs_get_exception());
+    if (vm.interrupted) return { kind: 'interrupted' };
+  }
+
+  // A handler can be attached by the very last job. Check only after draining.
+  const state = q.qjs_is_promise(result) ? q.qjs_promise_state(result) : undefined;
+  if (state === 2) return failure(vm, q.qjs_promise_result(result));
+  const rejection = vm.rejection;
+  if (rejection !== undefined) return failure(vm, q.qjs_promise_result(rejection));
+  if (state === 0) {
+    return {
+      kind: 'error',
+      message: 'The passage returned a pending promise with no jobs left to settle it.',
+    };
+  }
+  return vm.interrupted ? { kind: 'interrupted' } : { kind: 'completed' };
 }
 
-function installHost(vm: QuickJSContext, run: ScriptRun) {
-  const host = vm.newObject();
-  for (const [name, fn] of Object.entries(run.host)) {
-    const f = vm.newFunction(name, (args) => {
-      const out = fn(vm.getString(args));
-      return out === undefined ? vm.undefined : vm.newString(out);
-    });
-    vm.setProp(host, name, f);
-    f.dispose();
+/** Read only the diagnostic fields. Serializing a thrown value can itself throw. */
+function failure(vm: ReturnType<typeof newRuntime>, error: number): ScriptOutcome {
+  if (vm.interrupted) return { kind: 'interrupted' };
+  const { q } = vm;
+  if (!q.qjs_is_object(error)) {
+    if (q.qjs_is_symbol(error)) return { kind: 'error', message: 'Thrown symbol' };
+    const text = vm.read(error);
+    return {
+      kind: 'error',
+      message: q.qjs_is_big_int(error) ? `${text}n` : text.trim() ? text : JSON.stringify(text),
+    };
   }
-  vm.setProp(vm.global, '__host', host);
-  host.dispose();
-  const config = vm.newString(run.config);
-  vm.setProp(vm.global, '__config', config);
-  config.dispose();
-}
-
-/**
- * Run pending jobs so an async script finishes, and return the rejection if the
- * script's completion value is a promise that rejected. Disposes `value`.
- */
-function settle(vm: QuickJSContext, value: QuickJSHandle): QuickJSHandle | undefined {
-  try {
-    const jobs = vm.runtime.executePendingJobs();
-    if (jobs.error) return jobs.error;
-    if (vm.typeof(value) !== 'object') return undefined;
-    const state = vm.getPromiseState(value);
-    if (state.type === 'rejected') return state.error;
-    if (state.type === 'fulfilled' && !state.notAPromise) state.value.dispose();
-    return undefined;
-  } finally {
-    value.dispose();
-  }
-}
-
-/** Classify an uncaught error and dispose it. */
-function failure(vm: QuickJSContext, error: QuickJSHandle, interrupted: boolean): ScriptOutcome {
-  const dumped: unknown = vm.dump(error);
-  error.dispose();
-  if (interrupted) return { kind: 'interrupted' };
-  if (typeof dumped !== 'object' || dumped === null)
-    return { kind: 'error', message: typeof dumped === 'string' ? dumped : JSON.stringify(dumped) };
-  const { name, message, stack } = dumped as { message?: unknown; name?: unknown; stack?: unknown };
-  // QuickJS reports its heap cap only as this InternalError; nothing else carries the reason
+  const name = vm.property(error, 'name');
+  const message = vm.property(error, 'message');
   if (name === 'InternalError' && message === 'out of memory') return { kind: 'out_of_memory' };
-  const text = typeof message === 'string' ? message : JSON.stringify(dumped);
-  const at = typeof stack === 'string' ? /passage\.js:(\d+):(\d+)/.exec(stack) : null;
+  const at = /passage\.js:(\d+):(\d+)/.exec(vm.property(error, 'stack'));
+  if (vm.interrupted) return { kind: 'interrupted' };
+  const typed = name && name !== 'Error' && name !== 'PaintscriptError';
+  const text = typed && message.trim() ? `${name}: ${message}` : message;
   return {
     kind: 'error',
-    // a typed error keeps its name (TypeError, RangeError); a plain or vocabulary error is just its message
-    message:
-      typeof name === 'string' && name !== 'Error' && name !== 'PaintscriptError'
-        ? `${name}: ${text}`
-        : text,
+    message: text.trim() ? text : name.trim() || 'Thrown object',
     ...(at ? { line: Number(at[1]), column: Number(at[2]) } : {}),
   };
 }

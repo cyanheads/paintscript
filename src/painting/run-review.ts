@@ -20,6 +20,7 @@ export interface StrokeRecord {
   angle: number | null;
   covered: number;
   dab: boolean;
+  deposited: boolean;
   gaps: number;
   length: number;
   mixed: number;
@@ -128,7 +129,7 @@ export function observe(strokes: readonly StrokeRecord[], review: RunReview): st
   const mixedMost = strokes.filter((s) => s.mixed > 0.5).length;
   if (n >= 10 && mixedMost >= 0.25 * n)
     out.push(`${mixedMost} of ${n} strokes took over half their color from wet paint underneath`);
-  const empty = strokes.filter((s) => s.covered === 0).length;
+  const empty = strokes.filter((s) => !s.deposited).length;
   if (empty > 0) out.push(`${empty} of ${n} strokes laid no paint on the canvas`);
   const directed = strokes.filter((s) => s.angle !== null).length;
   if (review.angleSpread !== null && directed >= 20 && review.angleSpread < 10)

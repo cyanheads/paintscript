@@ -10,6 +10,7 @@ const stroke = (over: Partial<StrokeRecord> = {}): StrokeRecord => ({
   angle: 0,
   covered: 500,
   dab: false,
+  deposited: true,
   gaps: 0.05,
   length: 100,
   mixed: 0.1,
@@ -69,7 +70,7 @@ describe('reviewStrokes', () => {
 describe('observe', () => {
   it('states repetition, mixing, and empty strokes as counted facts, at most three', () => {
     const strokes = Array.from({ length: 30 }, (_, i) =>
-      stroke({ mixed: i < 20 ? 0.8 : 0.1, covered: i < 2 ? 0 : 500, gaps: 0.6 }),
+      stroke({ mixed: i < 20 ? 0.8 : 0.1, deposited: i >= 2, covered: i < 2 ? 0 : 500, gaps: 0.6 }),
     );
     expect(observe(strokes, reviewStrokes(strokes))).toEqual([
       '100% of 30 strokes repeat one length, angle, and width',
