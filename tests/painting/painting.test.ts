@@ -255,6 +255,23 @@ describe('Painting.run', () => {
       expect(p.run('while (true) {}', { cancelled: () => true }).status).toBe('cancelled');
     });
 
+    it('checks once more when the script ends, since one long built-in call never asks', async () => {
+      const p = await make();
+      expect(p.run('0', { cancelled: () => true }).status).toBe('cancelled');
+    });
+
+    it('fails the run when the stack runs out inside a vocabulary call, even if the script catches it', async () => {
+      const p = await make();
+      const blank = look(p);
+      const deep = "JSON.stringify = () => '['.repeat(60000) + ']'.repeat(60000);";
+      expect(p.run(`${SCENE}\n${deep}\ntry { at(1, 1); } catch {}`)).toMatchObject({
+        status: 'script_error',
+        error: { message: expect.stringMatching(/^RangeError/) },
+        checkpoint: 0,
+      });
+      expect(look(p)).toEqual(blank);
+    });
+
     it('lays nothing more once the caller cancels, however far off the next interrupt is', async () => {
       const p = await make();
       const blank = look(p);

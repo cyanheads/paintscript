@@ -5,6 +5,8 @@
  * @module painting/run-review
  */
 
+import { cos, length2D, log, sin } from '../math/portable.js';
+
 /**
  * A stroke's share of the work of making the painting, √(length × width) with a dab
  * counted as a short stroke: a timelapse spaces its frames by this, so a passage of
@@ -85,16 +87,16 @@ export function reviewStrokes(strokes: readonly StrokeRecord[]): RunReview {
     let c = 0;
     let si = 0;
     for (const s of directed) {
-      c += Math.cos(2 * s.angle!);
-      si += Math.sin(2 * s.angle!);
+      c += cos(2 * s.angle!);
+      si += sin(2 * s.angle!);
     }
-    const R = Math.min(1, Math.hypot(c, si) / directed.length);
-    angleSpread = R < 1e-9 ? 90 : ((Math.sqrt(Math.max(0, -2 * Math.log(R))) / 2) * 180) / Math.PI;
+    const R = Math.min(1, length2D(c, si) / directed.length);
+    angleSpread = R < 1e-9 ? 90 : ((Math.sqrt(Math.max(0, -2 * log(R))) / 2) * 180) / Math.PI;
   }
   let repeatShare: number | null = null;
   if (strokes.length >= 2) {
     const bins = new Map<string, number>();
-    const log12 = (v: number) => Math.round(Math.log(Math.max(0.5, v)) / Math.log(1.2));
+    const log12 = (v: number) => Math.round(log(Math.max(0.5, v)) / log(1.2));
     for (const s of strokes) {
       const len = s.dab ? 'dab' : log12(s.length);
       const ang = s.angle === null ? '-' : ((Math.round((s.angle * 18) / Math.PI) % 18) + 18) % 18;

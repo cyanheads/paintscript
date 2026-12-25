@@ -8,7 +8,7 @@
 import type { Canvas } from '../canvas/canvas.js';
 import { M_B, M_G, M_R, NB } from '../color/spectrum.js';
 import { linearToByte } from '../color/srgb.js';
-import { layer } from '../paint/kubelka-munk.js';
+import { pow, powInt } from '../math/portable.js';
 
 /** What a render shows: the painting, or its relief alone in grey. */
 export type RenderMode = 'color' | 'relief';
@@ -31,16 +31,16 @@ const LIGHT = (() => {
   const Lx = -0.5;
   const Ly = -0.62;
   const Lz = 0.6;
-  const ln = Math.hypot(Lx, Ly, Lz);
+  const ln = Math.sqrt(Lx * Lx + Ly * Ly + Lz * Lz);
   const lx = Lx / ln;
   const ly = Ly / ln;
   const lz = Lz / ln;
   const hx = lx;
   const hy = ly;
   const hz = lz + 1;
-  const hn = Math.hypot(hx, hy, hz);
+  const hn = Math.sqrt(hx * hx + hy * hy + hz * hz);
   const Hz = hz / hn;
-  return { lx, ly, lz, Hx: hx / hn, Hy: hy / hn, Hz, sp0: Hz ** 30 };
+  return { lx, ly, lz, Hx: hx / hn, Hy: hy / hn, Hz, sp0: powInt(Hz, 30) };
 })();
 
 /** Sheen strength on paint color per surface. */
@@ -55,40 +55,37 @@ export function shadePixel(
   surface: Surface,
   out: Float64Array,
 ): void {
-  const { width, K, S, V, baseR } = c;
   const { lx, ly, lz, Hx, Hy, Hz, sp0 } = LIGHT;
-  const i = y * width + x;
-  const io = i * NB;
-  const v = V[i]!;
+  const i = y * c.width + x;
   let r = 0;
   let g = 0;
   let b = 0;
   if (mode === 'color') {
     for (let k = 0; k < NB; k++) {
-      const R = v > 0 ? layer(K[io + k]!, S[io + k]!, v, baseR[io + k]!) : baseR[io + k]!;
+      const R = c.bandAt(i, k);
       r += M_R[k]! * R;
       g += M_G[k]! * R;
       b += M_B[k]! * R;
     }
     if (surface === 'varnish') {
       // varnish cuts surface scatter: darks deepen and colors saturate a little
-      r = Math.max(0, r) ** 1.08;
-      g = Math.max(0, g) ** 1.08;
-      b = Math.max(0, b) ** 1.08;
+      r = pow(Math.max(0, r), 1.08);
+      g = pow(Math.max(0, g), 1.08);
+      b = pow(Math.max(0, b), 1.08);
     }
   } else {
     r = g = b = 0.42;
   }
   const gx = (c.surfaceHeight(x + 1, y) - c.surfaceHeight(x - 1, y)) * 1.1;
   const gy = (c.surfaceHeight(x, y + 1) - c.surfaceHeight(x, y - 1)) * 1.1;
-  const nn = Math.hypot(gx, gy, 1);
+  const nn = Math.sqrt(gx * gx + gy * gy + 1);
   const nX = -gx / nn;
   const nY = -gy / nn;
   const nZ = 1 / nn;
   const diff = nX * lx + nY * ly + nZ * lz;
   const shade = Math.min(1.35, Math.max(0.65, 1 + 0.9 * (diff - lz)));
   const sp =
-    Math.max(0, Math.max(0, nX * Hx + nY * Hy + nZ * Hz) ** 30 - sp0) *
+    Math.max(0, powInt(Math.max(0, nX * Hx + nY * Hy + nZ * Hz), 30) - sp0) *
     (mode === 'color' ? SHEEN[surface] : 0.5);
   out[0] = Math.max(0, r) * shade + sp;
   out[1] = Math.max(0, g) * shade + sp;

@@ -5,6 +5,8 @@
  * @module brush/path
  */
 
+import { length2D } from '../math/portable.js';
+
 /** One resampled point: position, pressure, unit tangent, arc length from the start. */
 export interface PathSample {
   p: number;
@@ -22,31 +24,6 @@ interface ControlPoint {
   p: number;
   x: number;
   y: number;
-}
-
-/**
- * Length of a bounded canvas vector. Math.hypot rounds differently across engines,
- * enough to move a sample across a pixel boundary. Preserve the original journals'
- * rounding: square the larger component, then add the smaller square with one
- * rounding (as in a fused multiply-add) before taking the square root.
- */
-export function length2D(x: number, y: number): number {
-  const a = Math.max(Math.abs(x), Math.abs(y));
-  const b = Math.min(Math.abs(x), Math.abs(y));
-  if (b === 0) return a;
-  // Subpixel deltas can be arbitrarily small. Scale by a power of two before squaring.
-  if (a < 2 ** -500) return length2D(a * 2 ** 600, b * 2 ** 600) * 2 ** -600;
-
-  const aa = a * a;
-  const bb = b * b;
-  const sum = aa + bb;
-  const sumError = bb - (sum - aa);
-  // Dekker split (2^27 + 1 for binary64) recovers the low bits lost in b * b.
-  const split = (2 ** 27 + 1) * b;
-  const hi = split - (split - b);
-  const lo = b - hi;
-  const squareError = hi * hi - bb + 2 * hi * lo + lo * lo;
-  return Math.sqrt(sum + (sumError + squareError));
 }
 
 /** Linear interpolation of a coordinate from `a` at `ta` to `b` at `tb`, evaluated at `u`. */

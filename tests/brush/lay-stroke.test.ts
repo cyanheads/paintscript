@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { StrokeSpec } from '../../src/brush/brush.js';
+import type { BrushType, StrokeSpec } from '../../src/brush/brush.js';
 import { layStroke } from '../../src/brush/lay-stroke.js';
 import { Canvas, type PixelRect, type Texture } from '../../src/canvas/canvas.js';
 import { describeSpectrum, toSpectrum } from '../../src/color/color.js';
-import { NB } from '../../src/color/spectrum.js';
+import { NB, spectrumToLinearRgb } from '../../src/color/spectrum.js';
 
 const W = 200;
 const H = 100;
@@ -224,6 +224,211 @@ describe('layStroke', () => {
     }
   });
 
+  describe('at widths of a pixel or two', () => {
+    const ink = toSpectrum('#000000');
+    const paper = toSpectrum('#f0f0f0');
+    const blank = (ground: Float32Array) => new Canvas(W, H, ground, 7, 'smooth');
+    const brush = (width: number) => ({ type: 'round', width, streak: 0 }) as const;
+    const green = (R: Float32Array) => spectrumToLinearRgb(R)[1];
+    /** How far a pixel has gone from the ground's color to the paint's, 0–1, in the linear light the eye averages. */
+    const share = (c: Canvas, x: number, y: number, paint = ink, ground = paper) =>
+      (green(c.reflectanceAt(y * W + x, new Float32Array(NB))) - green(ground)) /
+      (green(paint) - green(ground));
+    /** Apparent width in px of a line drawn across the canvas at height `y`: its share summed across it. */
+    const lineWidth = (
+      width: number,
+      y: number,
+      { paint = ink, ground = paper, type = 'round' as BrushType } = {},
+    ) => {
+      const c = blank(ground);
+      const path = [
+        [20, y],
+        [180, y],
+      ];
+      layStroke(c, { path, brush: { ...brush(width), type }, color: paint, load: 1, pressure: 1 });
+      let sum = 0;
+      for (let d = -8; d <= 8; d++) sum += share(c, 100, Math.round(y) + d, paint, ground);
+      return sum;
+    };
+
+    it.each([50, 50.25, 50.5])('draws a line about as wide as its brush at y = %d', (y) => {
+      for (const [paint, ground] of [
+        [ink, paper],
+        [paper, ink],
+      ])
+        for (const width of [0.5, 1, 1.5, 2]) {
+          const looks = lineWidth(width, y, { paint, ground });
+          expect(looks).toBeGreaterThan(width * 1.05);
+          expect(looks).toBeLessThan(width * 1.35);
+        }
+      for (const type of ['round', 'fan'] as const) {
+        const widths = [0.5, 1, 1.25, 1.5, 2, 2.5, 3, 3.5].map((w) => lineWidth(w, y, { type }));
+        for (let i = 1; i < widths.length; i++) expect(widths[i]).toBeGreaterThan(widths[i - 1]!);
+      }
+    });
+
+    it('lays a hairline evenly from one tip to the other', () => {
+      const c = fresh(3, 'smooth');
+      const path = [
+        [20.3, 10],
+        [20.3, 40],
+      ];
+      layStroke(c, { path, brush: { type: 'round', width: 1, streak: 0 }, color: red });
+      const row = (y: number) => {
+        let sum = 0;
+        for (let x = 15; x < 26; x++) sum += c.cover[y * W + x]!;
+        return sum;
+      };
+      for (let y = 12; y <= 38; y++) expect(Math.abs(row(y) / row(25) - 1)).toBeLessThan(0.15);
+    });
+
+    it('shrinks a dab with its brush', () => {
+      const dabs = [0.5, 1, 1.5, 2, 3].map((width) => {
+        const c = blank(paper);
+        layStroke(c, { path: [[100, 50]], brush: brush(width), color: ink, load: 1, pressure: 1 });
+        let sum = 0;
+        for (let y = 42; y <= 58; y++) for (let x = 92; x <= 108; x++) sum += share(c, x, y);
+        return sum;
+      });
+      for (let i = 1; i < dabs.length; i++) expect(dabs[i]).toBeGreaterThan(dabs[i - 1]! * 1.5);
+      expect(dabs[1]).toBeLessThan(1.2);
+    });
+
+    it('counts the pixels a dab finer than the grid paints', () => {
+      const res = layStroke(blank(paper), { path: [[100, 50]], brush: brush(0.5), color: ink });
+      expect(res.covered).toBeGreaterThan(0);
+      expect(res.gaps).toBe(0);
+    });
+
+    it('presses nothing for a dab at zero pressure', () => {
+      const c = blank(paper);
+      const res = layStroke(c, { path: [[100, 50, 0]], brush: brush(1), color: ink });
+      expect(res).toMatchObject({ bbox: null, covered: 0 });
+    });
+
+    it('keeps the paper beside a hairline when it dries, and shows one drawn into wet paint', () => {
+      const line: StrokeSpec = {
+        path: [
+          [20, 50],
+          [180, 50],
+        ],
+        brush: brush(1),
+        color: ink,
+        load: 1,
+        pressure: 1,
+      };
+      const c = blank(paper);
+      layStroke(c, line);
+      const wet = share(c, 100, 51);
+      expect(wet).toBeLessThan(0.4);
+      c.dry();
+      expect(share(c, 100, 51)).toBeCloseTo(wet, 5);
+
+      const over = blank(paper);
+      layStroke(over, { ...line, brush: { type: 'flat', width: 30 }, color: white });
+      const before = share(over, 100, 50);
+      layStroke(over, line);
+      expect(share(over, 100, 50)).toBeGreaterThan(before + 0.2);
+    });
+
+    it('never lightens wet paint by drawing a darker line into it', () => {
+      const bands = (c: Canvas) =>
+        Array.from({ length: W * H }, (_, i) => c.reflectanceAt(i, new Float32Array(NB)));
+      for (const under of ['transparent', 'glaze', 'semi_opaque', 'opaque'] as const)
+        for (const over of ['transparent', 'glaze', 'opaque'] as const) {
+          const c = fresh(3, 'smooth', '#efe9dc');
+          layStroke(c, {
+            path: [
+              [-10, 50],
+              [210, 50],
+            ],
+            brush: { type: 'flat', width: 40, streak: 0 },
+            color: toSpectrum('#8a8b90'),
+            paint: under,
+            load: 0.3,
+          });
+          const before = bands(c);
+          layStroke(c, {
+            path: [
+              [100.3, 5],
+              [103, 95],
+            ],
+            brush: { type: 'round', width: 1.5 },
+            color: toSpectrum('#22232a'),
+            paint: over,
+          });
+          const lighter = bands(c).map((R, i) => Math.max(...R.map((v, b) => v - before[i]![b]!)));
+          // cover follows the average over the bands, so a single one can give by a hair
+          expect(Math.max(...lighter), `${over} over ${under}`).toBeLessThan(0.01);
+        }
+    });
+
+    describe('beside a wide stroke', () => {
+      const hair: StrokeSpec = {
+        path: [
+          [20, 50],
+          [180, 50],
+        ],
+        brush: brush(1),
+        color: ink,
+        load: 1,
+        pressure: 1,
+      };
+      const wide = (o: Partial<StrokeSpec>): StrokeSpec => ({
+        path: hair.path,
+        brush: { type: 'soft', width: 80 },
+        load: 0.7,
+        pressure: 1,
+        ...o,
+      });
+      /** Apparent width of the line at `x`, against the color its rows had without it. */
+      const widthOver = (line: Canvas, plain: Canvas, x = 100) => {
+        const at = (c: Canvas, y: number) =>
+          green(c.reflectanceAt(y * W + x, new Float32Array(NB)));
+        let sum = 0;
+        for (let y = 42; y <= 58; y++)
+          sum += (at(line, y) - at(plain, y)) / (green(ink) - at(plain, y));
+        return sum;
+      };
+      const lay = (...strokes: (StrokeSpec | 'dry')[]) => {
+        const c = blank(paper);
+        for (const s of strokes)
+          if (s === 'dry') c.dry();
+          else layStroke(c, s);
+        return c;
+      };
+      const alone = widthOver(lay(hair), blank(paper));
+
+      it.each([
+        ['clear medium', wide({ paint: 'medium' })],
+        [
+          'a thin wash',
+          wide({ paint: 'glaze', color: toSpectrum('#c08a2c'), load: 0.3, thinner: 1 }),
+        ],
+      ])(
+        'keeps a hairline fine in wet %s, and under the faint rim of a stroke of it',
+        (_, film) => {
+          expect(widthOver(lay(film, hair), lay(film))).toBeLessThan(alone * 1.25);
+          const across = { ...film, path: [[100, -20] as const, [100, 120] as const] };
+          const line = lay(hair, across);
+          for (const x of [66, 68, 132, 134])
+            expect(widthOver(line, lay(across), x)).toBeLessThan(alone * 1.25);
+        },
+      );
+
+      it('draws a hairline as fine over dried paint as over bare ground', () => {
+        const coat = wide({ brush: { type: 'flat', width: 30 }, color: white, load: 1 });
+        expect(widthOver(lay(coat, 'dry', hair), lay(coat))).toBeCloseTo(alone, 1);
+      });
+
+      it('leaves no ground showing beside a wet hairline under a full opaque stroke', () => {
+        const coat = wide({ brush: { type: 'flat', width: 30, streak: 0 }, color: ink, load: 1 });
+        const c = lay(hair, coat);
+        for (let y = 48; y <= 52; y++) expect(share(c, 100, y)).toBeGreaterThan(0.99);
+      });
+    });
+  });
+
   it('thins a round brush to a point with end: "taper"', () => {
     const c = fresh();
     layStroke(c, {
@@ -259,6 +464,75 @@ describe('layStroke', () => {
     expect(res.covered).toBeGreaterThan(0.5 * Math.PI * 8 * 8);
     expect(res.length).toBe(0);
   });
+
+  it.each(['round', 'soft', 'filbert'] as const)(
+    'covers at least the dab footprint with a %s stroke shorter than its brush, and grows from there',
+    (type) => {
+      const width = 60;
+      /** Pixels holding visible paint after one stroke of `length` px (0 is a dab) through the middle. */
+      const wetPixels = (length: number, pressure: number) => {
+        const c = fresh(7, 'smooth');
+        layStroke(c, {
+          path: length
+            ? [
+                [100 - length / 2, 50],
+                [100 + length / 2, 50],
+              ]
+            : [[100, 50]],
+          angle: 0,
+          brush: { type, width, streak: 0 },
+          color: red,
+          load: 1,
+          pressure,
+        });
+        return Array.from(c.V.keys()).filter((i) => c.V[i]! > 0.03);
+      };
+      const extent = (pixels: number[]) => {
+        const xs = pixels.map((i) => i % W);
+        return Math.max(...xs) - Math.min(...xs) + 1;
+      };
+      for (const pressure of [0.5, 1]) {
+        const dab = wetPixels(0, pressure);
+        let last = extent(dab);
+        for (const length of [2, 12, 40, 80, 120]) {
+          const stroke = wetPixels(length, pressure);
+          const covered = new Set(stroke);
+          expect(dab.filter((i) => !covered.has(i)).length / dab.length).toBeLessThan(0.03);
+          expect(extent(stroke)).toBeGreaterThanOrEqual(last - 1);
+          last = extent(stroke);
+        }
+        // a stroke at least twice as long as its footprint still ends where its path does
+        expect(last).toBeLessThanOrEqual(122);
+      }
+    },
+  );
+
+  it.each(['taper', 'flick'] as const)(
+    'presses a stroke shorter than its brush in full before it thins to a %s',
+    (end) => {
+      const spread = (path: StrokeSpec['path']) => {
+        const c = fresh(7, 'smooth');
+        const brush = { type: 'round', width: 40, streak: 0 } as const;
+        layStroke(c, { path, brush, color: red, load: 1, pressure: 1, end });
+        const column = (x: number) => {
+          let n = 0;
+          for (let y = 0; y < H; y++) if (c.V[y * W + x]! > 0.03) n++;
+          return n;
+        };
+        return Array.from({ length: W }, (_, x) => column(x));
+      };
+      const dab = Math.max(...spread([[100, 50]]));
+      const columns = spread([
+        [90, 50],
+        [110, 50],
+      ]);
+      const widest = columns.indexOf(Math.max(...columns));
+      expect(columns[widest]).toBeGreaterThan(dab * 0.9);
+      const last = columns.findLastIndex((n) => n > 0);
+      expect(columns[last - 1]).toBeLessThan(dab * 0.4);
+      expect(widest).toBeLessThan(last - 8);
+    },
+  );
 
   it('leaves no holes inside a soft dab on a smooth panel', () => {
     const c = fresh(3, 'smooth');

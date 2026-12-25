@@ -1,11 +1,12 @@
 /**
  * @fileoverview The canvas: a primed weave with a dry base (reflectance and height per
- * pixel) under one wet film (K, S, and volume per pixel). Strokes mix into the wet
+ * pixel) under one wet film (K, S, volume, and cover per pixel). Strokes mix into the wet
  * film; `dry()` composites it into the base, fixing color and keeping relief.
  * @module canvas/canvas
  */
 
 import { NB, RMIN } from '../color/spectrum.js';
+import { exp, sin } from '../math/portable.js';
 import { layer } from '../paint/kubelka-munk.js';
 import { hashSeed, type Rng, rng } from '../random/rng.js';
 
@@ -138,6 +139,11 @@ export class Canvas {
   readonly S: Float32Array;
   /** Wet film volume per pixel; 0 is dry. */
   readonly V: Float32Array;
+  /**
+   * Share of each pixel its wet film lies on, 0–1: below 1 only where a line or point
+   * finer than the pixel grid left the rest of the pixel bare. Meaningless where V is 0.
+   */
+  readonly cover: Float32Array;
   /** Weave height relative to `fine_weave` (0 on a smooth panel). */
   readonly weaveAmp: number;
   /**
@@ -160,6 +166,7 @@ export class Canvas {
     this.K = new Float32Array(n * NB);
     this.S = new Float32Array(n * NB);
     this.V = new Float32Array(n);
+    this.cover = new Float32Array(n);
     this.mark = new Int32Array(n);
     const { amp: weaveAmp, period: T } = TEXTURE_PARAMS[texture];
     this.weaveAmp = weaveAmp;
@@ -200,8 +207,8 @@ export class Canvas {
           const [iy, v, hWeft] = sampleThread(weftThreads, wy);
           const slubW = 0.84 + 0.36 * (0.5 + 0.5 * slubNoise(ix * 1.37, y / (T * 5)));
           const slubF = 0.84 + 0.36 * (0.5 + 0.5 * slubNoise(x / (T * 5) + 41, iy * 1.37));
-          const warp = Math.sin(Math.PI * u) * hWarp * slubW;
-          const weft = Math.sin(Math.PI * v) * hWeft * slubF;
+          const warp = sin(Math.PI * u) * hWarp * slubW;
+          const weft = sin(Math.PI * v) * hWeft * slubF;
           const par = (ix + iy) & 1;
           const crest = Math.min(1.18, par ? warp * 0.75 + weft * 0.25 : weft * 0.75 + warp * 0.25);
           const h = (crest * WEAVE_HEIGHT + r() * 0.018) * weaveAmp;
@@ -233,7 +240,7 @@ export class Canvas {
 
   /** Composite every wet pixel in `rect` (default: the whole canvas) into the dry base. */
   dry(rect?: PixelRect): void {
-    const { K, S, V, baseR, baseH, width } = this;
+    const { V, baseR, baseH, width } = this;
     const x0 = rect?.x0 ?? 0;
     const y0 = rect?.y0 ?? 0;
     const x1 = rect?.x1 ?? width;
@@ -244,22 +251,25 @@ export class Canvas {
         const v = V[i]!;
         if (v <= 0) continue;
         const io = i * NB;
-        for (let b = 0; b < NB; b++)
-          baseR[io + b] = Math.max(RMIN, layer(K[io + b]!, S[io + b]!, v, baseR[io + b]!));
+        for (let b = 0; b < NB; b++) baseR[io + b] = Math.max(RMIN, this.bandAt(i, b));
         baseH[i]! += v * HEIGHT_PER_VOLUME;
         V[i] = 0;
       }
   }
 
+  /** Reflectance of band b at pixel i: the wet film over the share of the dry base it covers. */
+  bandAt(i: number, b: number): number {
+    const o = i * NB + b;
+    const under = this.baseR[o]!;
+    const v = this.V[i]!;
+    if (v <= 0) return under;
+    const cover = this.cover[i]!;
+    return cover * layer(this.K[o]!, this.S[o]!, v / cover, under) + (1 - cover) * under;
+  }
+
   /** Reflectance at pixel i (wet film over the dry base, no relief lighting) into `out`. */
   reflectanceAt(i: number, out: Float32Array): Float32Array {
-    const io = i * NB;
-    const v = this.V[i]!;
-    for (let k = 0; k < NB; k++)
-      out[k] =
-        v > 0
-          ? layer(this.K[io + k]!, this.S[io + k]!, v, this.baseR[io + k]!)
-          : this.baseR[io + k]!;
+    for (let b = 0; b < NB; b++) out[b] = this.bandAt(i, b);
     return out;
   }
 
@@ -268,7 +278,7 @@ export class Canvas {
     const { width, height, baseH, weave, V } = this;
     const i = Math.min(height - 1, Math.max(0, y)) * width + Math.min(width - 1, Math.max(0, x));
     const paint = baseH[i]! - weave[i]! + V[i]! * HEIGHT_PER_VOLUME;
-    return weave[i]! * Math.max(0.2, Math.exp(-paint * 2.2)) + paint;
+    return weave[i]! * Math.max(0.2, exp(-paint * 2.2)) + paint;
   }
 
   /** Share of pixels holding more than a trace of wet paint. */

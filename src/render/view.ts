@@ -9,6 +9,7 @@ import type { Canvas, PixelRect } from '../canvas/canvas.js';
 import { linearRgbToOklab, oklabToLinearRgb } from '../color/oklab.js';
 import { NB } from '../color/spectrum.js';
 import { linearToByte } from '../color/srgb.js';
+import { pow } from '../math/portable.js';
 import type { Reference } from '../reference/reference.js';
 import { type RgbImage, SURFACES, type Surface, shadePixel } from './render.js';
 
@@ -179,7 +180,7 @@ export function renderView(
       px[2] = tint * 1.5;
     } else if (mode === 'wet') {
       const v = c.V[y * c.width + x]!;
-      const t = Math.min(1, v / 0.6) ** 0.7;
+      const t = pow(Math.min(1, v / 0.6), 0.7);
       px[0] = 0.02 + 0.1 * t;
       px[1] = 0.02 + 0.55 * t;
       px[2] = 0.03 + 0.85 * t;

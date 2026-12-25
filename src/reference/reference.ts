@@ -10,6 +10,7 @@ import type { Canvas, PixelRect } from '../canvas/canvas.js';
 import { linearRgbToOklab, oklabDistance } from '../color/oklab.js';
 import { NB, spectrumToLinearRgb } from '../color/spectrum.js';
 import { toLinear } from '../color/srgb.js';
+import { atan2, length2D } from '../math/portable.js';
 import type { RgbImage } from '../render/render.js';
 import { boxBlur, type Region, rectToRegion } from '../render/view.js';
 
@@ -173,10 +174,10 @@ export class Reference {
     const gx = this.gradient.gx[j]!;
     const gy = this.gradient.gy[j]!;
     // the contour runs perpendicular to the gradient; fold into (-π/2, π/2]
-    let angle = Math.atan2(gy, gx) + Math.PI / 2;
+    let angle = atan2(gy, gx) + Math.PI / 2;
     if (angle > Math.PI / 2) angle -= Math.PI;
     if (angle <= -Math.PI / 2) angle += Math.PI;
-    return { angle, strength: Math.hypot(gx, gy) };
+    return { angle, strength: length2D(gx, gy) };
   }
 
   /** Unlit OKLab distance at one canvas pixel, or null in padding. Reuses `R` for the paint spectrum. */

@@ -7,7 +7,7 @@ import { TileUndo } from '../../src/painting/tile-undo.js';
 const fresh = () => new Canvas(150, 100, toSpectrum('#808080'), 5, 'fine_weave');
 
 function state(c: Canvas) {
-  return [c.K, c.S, c.V, c.baseR, c.baseH].map((a) => Buffer.from(a.slice().buffer));
+  return [c.K, c.S, c.V, c.cover, c.baseR, c.baseH].map((a) => Buffer.from(a.slice().buffer));
 }
 
 describe('TileUndo', () => {

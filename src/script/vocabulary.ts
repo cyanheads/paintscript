@@ -20,11 +20,12 @@ import {
 } from '../arguments.js';
 import { BRUSH_TYPES, type BrushSpec, STROKE_ENDS, type StrokeSpec } from '../brush/brush.js';
 import { layStroke } from '../brush/lay-stroke.js';
-import { length2D, type PathPoint } from '../brush/path.js';
+import type { PathPoint } from '../brush/path.js';
 import { type Canvas, type PixelRect, unionRect } from '../canvas/canvas.js';
 import { type Color, describeSpectrum, toSpectrum } from '../color/color.js';
 import { linearRgbToSpectrum, NB } from '../color/spectrum.js';
 import { PaintscriptError, type PaintscriptErrorCode } from '../errors.js';
+import { atan2, length2D } from '../math/portable.js';
 import { PAINT_KINDS } from '../paint/kubelka-munk.js';
 import { mixSpectra } from '../paint/mix.js';
 import type { StrokeRecord } from '../painting/run-review.js';
@@ -41,7 +42,7 @@ import {
   renderView,
   type View,
 } from '../render/view.js';
-import type { HostFunction } from './sandbox.js';
+import { type HostFunction, isStackOverflow } from './sandbox.js';
 
 /** Named things a run can define, kept across runs: brushes, helpers and palette colors. */
 export interface Names {
@@ -152,6 +153,8 @@ export class RunSession {
   strokeCapHit = false;
   /** An error engine code threw that is not a caller mistake: a bug, rethrown after the run. */
   hostFailure?: { error: unknown };
+  /** The stack ran out inside a vocabulary call, perhaps midway through a stroke; the run cannot complete. */
+  stackOverflow = false;
   private readonly env: SessionEnv;
   private logUsed = 0;
   private viewCalls = 0;
@@ -160,9 +163,9 @@ export class RunSession {
     this.env = env;
   }
 
-  /** True once the run cannot complete: it passed its stroke cap, ran out of time, or was cancelled. */
+  /** True once the run cannot complete: it passed its stroke cap, ran out of stack or time, or was cancelled. */
   halted(): boolean {
-    return !!this.hostFailure || this.strokeCapHit || this.env.stopped();
+    return !!this.hostFailure || this.stackOverflow || this.strokeCapHit || this.env.stopped();
   }
 
   /** The functions the prelude reaches through `__host`. */
@@ -201,7 +204,8 @@ export class RunSession {
           const result = fn(args);
           return result === undefined ? undefined : JSON.stringify(result);
         } catch (err) {
-          if (!(err instanceof PaintscriptError)) this.hostFailure ??= { error: err };
+          if (!this.hostFailure && isStackOverflow(err)) this.stackOverflow = true;
+          else if (!(err instanceof PaintscriptError)) this.hostFailure ??= { error: err };
           throw err;
         }
       };
@@ -295,7 +299,7 @@ export class RunSession {
     const dx = last[0]! - first[0]!;
     const dy = last[1]! - first[1]!;
     this.strokes.push({
-      angle: dab ? (spec.angle ?? null) : length2D(dx, dy) >= 1 ? Math.atan2(dy, dx) : null,
+      angle: dab ? (spec.angle ?? null) : length2D(dx, dy) >= 1 ? atan2(dy, dx) : null,
       covered: result.covered,
       dab,
       deposited: result.deposited,

@@ -1,11 +1,12 @@
 /**
  * @fileoverview 8-band reflectance spectra: sRGB decomposes into seven basis spectra
- * (white, red, green, blue, cyan, magenta, yellow), and a 3×8 band→linear-sRGB matrix,
- * ridge-fitted so each basis round-trips to its target color, maps spectra back.
+ * (white, red, green, blue, cyan, magenta, yellow), and a 3×8 band→linear-sRGB matrix, what
+ * a standard observer sees of each band under daylight, maps spectra back.
  * Bands run 400→700 nm in 37.5 nm steps.
  * @module color/spectrum
  */
 
+import { exp } from '../math/portable.js';
 import { linearToByte, toLinear } from './srgb.js';
 
 /** Number of spectral bands. */
@@ -17,7 +18,7 @@ export const RMAX = 0.998;
 
 function lobe(l: number, mu: number, s1: number, s2: number): number {
   const t = (l - mu) / (l < mu ? s1 : s2);
-  return Math.exp(-0.5 * t * t);
+  return exp(-0.5 * t * t);
 }
 
 /** CIE 1931 2° color-matching functions, Wyman–Sloan–Shirley multi-lobe fit. */
@@ -31,6 +32,20 @@ function cmf(l: number): [number, number, number] {
   ];
 }
 
+/** CIE standard illuminant D65, relative power every 10 nm from 400 to 700. */
+const D65 = [
+  82.7549, 91.486, 93.4318, 86.6823, 104.865, 117.008, 117.812, 114.861, 115.923, 108.811, 109.354,
+  107.802, 104.79, 107.689, 104.405, 104.046, 100, 96.3342, 95.788, 88.6856, 90.0062, 89.5991,
+  87.6987, 83.2886, 83.6992, 80.0268, 80.2146, 82.2778, 78.2842, 69.7213, 71.6091,
+];
+
+/** D65 at a wavelength from 400 up to 700 nm, interpolated. */
+function daylight(l: number): number {
+  const x = (l - 400) / 10;
+  const i = Math.floor(x);
+  return D65[i]! + (D65[i + 1]! - D65[i]!) * (x - i);
+}
+
 const XYZ_TO_RGB = [
   [3.2406, -1.5372, -0.4986],
   [-0.9689, 1.8758, 0.0415],
@@ -39,85 +54,51 @@ const XYZ_TO_RGB = [
 
 type BasisName = 'W' | 'R' | 'G' | 'B' | 'C' | 'M' | 'Y';
 
-/** Basis reflectance spectra. */
+/**
+ * Basis reflectance spectra: for each corner of sRGB, the smoothest curve between `RMIN` and
+ * 1 (least sum of squared steps between bands) that `SPEC_TO_RGB` maps to it. Eight bands
+ * can't quite reach pure green or magenta, so those land within 0.005 in linear light.
+ *
+ * Yellow is set by hand. Its smoothest curve swallows violet and blue whole, which no yellow
+ * paint does, and then every tint of it leans green. This one keeps 3% there and rises later,
+ * which still brings blue out at 0.
+ */
 const BASIS: Record<BasisName, readonly number[]> = {
   W: [1, 1, 1, 1, 1, 1, 1, 1],
-  R: [0.03, 0.01, 0.01, 0.01, 0.03, 0.6, 1, 1],
-  G: [0.02, 0.05, 0.55, 1, 0.9, 0.25, 0.03, 0.02],
-  B: [0.95, 1, 0.75, 0.15, 0.02, 0.01, 0.01, 0.02],
-  C: [0.95, 1, 1, 0.95, 0.6, 0.08, 0.02, 0.02],
-  M: [0.9, 0.95, 0.4, 0.05, 0.05, 0.55, 1, 1],
-  Y: [0.02, 0.05, 0.45, 0.95, 1, 1, 1, 1],
+  R: [0.069, 0.004, 0.002, 0.002, 0.012, 0.874, 1, 1],
+  G: [0.002, 0.002, 0.557, 1, 1, 0.074, 0.002, 0.002],
+  B: [1, 0.984, 0.408, 0.002, 0.002, 0.008, 0.055, 0.058],
+  C: [0.93, 0.995, 1, 1, 0.984, 0.128, 0.002, 0.002],
+  M: [1, 1, 0.433, 0.002, 0.002, 0.922, 1, 1],
+  Y: [0.03, 0.03, 0.45, 1, 1, 1, 1, 1],
 };
-const TARGET: Record<BasisName, readonly number[]> = {
-  W: [1, 1, 1],
-  R: [1, 0, 0],
-  G: [0, 1, 0],
-  B: [0, 0, 1],
-  C: [0, 1, 1],
-  M: [1, 0, 1],
-  Y: [1, 1, 0],
-};
-const BASIS_NAMES = Object.keys(BASIS) as BasisName[];
 
-/** Gauss–Jordan solve of A·x = b with partial pivoting. */
-function solve(A: number[][], b: number[]): number[] {
-  const n = b.length;
-  const m = A.map((row, i) => [...row, b[i]!]);
-  for (let c = 0; c < n; c++) {
-    let piv = c;
-    for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[piv]![c]!)) piv = r;
-    [m[c], m[piv]] = [m[piv]!, m[c]!];
-    for (let r = 0; r < n; r++) {
-      if (r === c) continue;
-      const f = m[r]![c]! / m[c]![c]!;
-      for (let k = c; k <= n; k++) m[r]![k]! -= f * m[c]![k]!;
-    }
-  }
-  return m.map((row, i) => row[n]! / row[i]!);
-}
-
-/** 3×8 band→linear-sRGB matrix: CMF prior, ridge-fitted so the 7 bases round-trip. */
+/**
+ * 3×8 band→linear-sRGB matrix: the color-matching functions under D65, summed over each
+ * band, with each row scaled so a perfect white comes back exactly white.
+ */
 function buildMatrix(): number[][] {
-  const xb = [new Array(NB).fill(0), new Array(NB).fill(0), new Array(NB).fill(0)];
+  const xyz = [0, 1, 2].map(() => new Array<number>(NB).fill(0));
   for (let b = 0; b < NB; b++)
     for (let l = 400 + b * 37.5; l < 400 + (b + 1) * 37.5; l += 0.5) {
       const c = cmf(l);
-      for (let k = 0; k < 3; k++) xb[k]![b] += c[k]! * 0.5;
+      for (let k = 0; k < 3; k++) xyz[k]![b]! += c[k]! * daylight(l);
     }
-  const m0 = XYZ_TO_RGB.map((row) =>
-    Array.from(
-      { length: NB },
-      (_, b) => row[0]! * xb[0]![b] + row[1]! * xb[1]![b] + row[2]! * xb[2]![b],
-    ),
-  );
-  for (const row of m0) {
-    const s = row.reduce((a, v) => a + v, 0);
-    for (let b = 0; b < NB; b++) row[b]! /= s;
-  }
-  const lam = 1e-3;
-  return m0.map((m0r, r) => {
-    const A = Array.from({ length: NB }, (_, i) =>
-      Array.from(
-        { length: NB },
-        (_, j) =>
-          BASIS_NAMES.reduce((a, k) => a + BASIS[k][i]! * BASIS[k][j]!, 0) + (i === j ? lam : 0),
-      ),
+  return XYZ_TO_RGB.map((row) => {
+    const bands = Array.from({ length: NB }, (_, b) =>
+      row.reduce((sum, v, k) => sum + v * xyz[k]![b]!, 0),
     );
-    const rhs = Array.from(
-      { length: NB },
-      (_, i) => BASIS_NAMES.reduce((a, k) => a + BASIS[k][i]! * TARGET[k][r]!, 0) + lam * m0r[i]!,
-    );
-    return solve(A, rhs);
+    const white = bands.reduce((sum, v) => sum + v, 0);
+    return bands.map((v) => v / white);
   });
 }
 
 const SPEC_TO_RGB = buildMatrix();
-/** Band→linear-red row of the fitted matrix. */
+/** Band→linear-red row of the matrix. */
 export const M_R = Float32Array.from(SPEC_TO_RGB[0]!);
-/** Band→linear-green row of the fitted matrix. */
+/** Band→linear-green row of the matrix. */
 export const M_G = Float32Array.from(SPEC_TO_RGB[1]!);
-/** Band→linear-blue row of the fitted matrix. */
+/** Band→linear-blue row of the matrix. */
 export const M_B = Float32Array.from(SPEC_TO_RGB[2]!);
 
 /**

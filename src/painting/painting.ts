@@ -32,7 +32,7 @@ import {
   type ViewOptions,
 } from '../render/view.js';
 import { PRELUDE } from '../script/prelude.js';
-import { loadQuickJS, runScript, type ScriptOutcome } from '../script/sandbox.js';
+import { loadQuickJS, runScript, type ScriptOutcome, STACK_OVERFLOW } from '../script/sandbox.js';
 import { type Names, RunSession, type StrokeEvent } from '../script/vocabulary.js';
 import {
   brushwork,
@@ -633,7 +633,12 @@ export class Painting {
         shouldInterrupt: () => session.halted(),
       });
       if (session.hostFailure) throw session.hostFailure.error;
-      const status = statusOf(outcome, session.strokeCapHit ? 'strokes' : stop);
+      // one long built-in call never polls the interrupt, so look at the clock once more
+      stopped();
+      const status = statusOf(
+        session.stackOverflow ? STACK_OVERFLOW : outcome,
+        session.strokeCapHit ? 'strokes' : stop,
+      );
       const willCommit = status.status === 'completed' && (mode !== 'run' || !options.dryRun);
       const result = finish(session, status, willCommit);
       if (willCommit) {

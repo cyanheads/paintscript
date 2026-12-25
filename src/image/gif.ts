@@ -6,6 +6,8 @@
  * @module image/gif
  */
 
+import { powInt } from '../math/portable.js';
+
 /** Growable byte buffer. */
 class ByteSink {
   private buf = new Uint8Array(1 << 16);
@@ -92,10 +94,10 @@ async function medianCut(replay: ReplayFrames, k: number) {
     for (const i of items)
       for (let c = 0; c < 3; c++) {
         m[c]! += col[i]![c]! * wt[i]!;
-        q[c]! += col[i]![c]! ** 2 * wt[i]!;
+        q[c]! += powInt(col[i]![c]!, 2) * wt[i]!;
       }
     for (const i of items) W += wt[i]!;
-    const v = [0, 1, 2].map((c) => q[c]! / W - (m[c]! / W) ** 2);
+    const v = [0, 1, 2].map((c) => q[c]! / W - powInt(m[c]! / W, 2));
     const axis = v[0]! >= v[1]! && v[0]! >= v[2]! ? 0 : v[1]! >= v[2]! ? 1 : 2;
     return {
       items,
@@ -207,7 +209,7 @@ export async function encodeGif(replay: ReplayFrames) {
       let best = Number.POSITIVE_INFINITY;
       for (let i = 0; i < pal.length; i++) {
         const [pr, pg, pb] = pal[i]!;
-        const d = 2 * (pr! - cr) ** 2 + 4 * (pg! - cg) ** 2 + 3 * (pb! - cb) ** 2;
+        const d = 2 * powInt(pr! - cr, 2) + 4 * powInt(pg! - cg, 2) + 3 * powInt(pb! - cb, 2);
         if (d < best) {
           best = d;
           v = i;

@@ -29,9 +29,9 @@ describe('renderTimelapse', () => {
     expect(film.frames).toBeLessThanOrEqual(21);
     // first frame 0.4 s, painting frames 0.1 s each, the finished painting held 2 s
     expect(film.durationMs).toBe(400 + (21 - 2) * 100 + 2000);
-    // Byte-for-byte fixture from the original whole-sequence encoder.
+    // The same file on every runtime. It changes only when the paint or the encoder does.
     expect(createHash('sha256').update(film.bytes).digest('hex')).toBe(
-      '6a1ede4aa954823a0bded770c1a6a1a1b5cbea548d0906d8ec93544d1197f325',
+      '71dc06ba43184f921ecdc732b007b95ad407b822eb9dceb328d051a21cabbaa7',
     );
   });
 

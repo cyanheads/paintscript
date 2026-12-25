@@ -6,6 +6,7 @@
  */
 
 import { NB, RMAX, RMIN } from '../color/spectrum.js';
+import { exp, log } from '../math/portable.js';
 
 /** How a paint covers: `opaque` hides in one full pass; `glaze` is a transparent filter; `medium` is clear. */
 export type PaintKind = 'opaque' | 'semi_opaque' | 'transparent' | 'glaze' | 'medium';
@@ -59,7 +60,7 @@ export function paintOf(
       S[o + b] = 0;
       continue;
     }
-    const kGlaze = -Math.log(r) / 1.6;
+    const kGlaze = -log(r) / 1.6;
     if (kind === 'glaze') {
       K[o + b] = kGlaze;
       S[o + b] = 0.002;
@@ -79,10 +80,11 @@ export function paintOf(
 
 /** Reflectance of a film (K, S per unit thickness, thickness X) over a substrate of reflectance Rg. */
 export function layer(K: number, S: number, X: number, Rg: number): number {
-  if (S < 1e-3) return Rg * Math.exp(-2 * K * X);
+  if (S < 1e-3) return Rg * exp(-2 * K * X);
   const a = 1 + K / S;
   const b = Math.sqrt(a * a - 1);
   const bsx = b * S * X;
-  const ct = bsx > 15 ? 1 : 1 / Math.tanh(Math.max(1e-6, bsx));
+  // the hyperbolic cotangent of bsx
+  const ct = bsx > 15 ? 1 : 1 + 2 / (exp(2 * Math.max(1e-6, bsx)) - 1);
   return (1 - Rg * (a - b * ct)) / (a - Rg + b * ct);
 }

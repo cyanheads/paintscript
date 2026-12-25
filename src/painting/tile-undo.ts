@@ -1,14 +1,14 @@
 /**
  * @fileoverview Undo for one run: before the run first writes a 64 px tile, the tile's
- * pixels are copied aside per channel (the wet film's K and S, its volume, the dry
- * base), so restoring puts back exactly what the run changed and nothing else.
+ * pixels are copied aside per channel (the wet film's K and S, its volume and cover, the
+ * dry base), so restoring puts back exactly what the run changed and nothing else.
  * @module painting/tile-undo
  */
 
 import { type Canvas, type PixelRect, unionRect } from '../canvas/canvas.js';
 import { NB } from '../color/spectrum.js';
 
-/** What a write changes: wet film K and S, wet film volume, or the dry base (reflectance and height). */
+/** What a write changes: wet film K and S, wet film volume and cover, or the dry base (reflectance and height). */
 export type Channel = 'film' | 'volume' | 'base';
 
 const TILE = 64;
@@ -97,7 +97,11 @@ export class TileUndo {
         [c.K, NB],
         [c.S, NB],
       ];
-    if (ch === 'volume') return [[c.V, 1]];
+    if (ch === 'volume')
+      return [
+        [c.V, 1],
+        [c.cover, 1],
+      ];
     return [
       [c.baseR, NB],
       [c.baseH, 1],
