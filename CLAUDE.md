@@ -24,6 +24,7 @@ bun run check   # the gate: typecheck, Biome with zero warnings, tests, changelo
 | `src/render/` | Lit 8-bit render and the view modes (`view.ts`) |
 | `src/image/` | PNG encode/decode and the GIF encoder, no dependencies |
 | `src/random/` | `rng.ts`: the seeded generator and seed hashing |
+| `src/math/` | `portable.ts`: `sin`, `exp`, `pow`, and the rest with the same bits on every engine |
 | `src/script/` | QuickJS sandbox (`sandbox.ts`), guest prelude (`prelude.ts`), host vocabulary (`vocabulary.ts`), its declarations (`vocabulary-dts.ts`) |
 | `src/painting/` | `Painting` (runs, revert, replay, views), tile undo, run review |
 | `src/reference/` | Reference placement, `ref.at`, `ref.edge`, `diff` |
@@ -38,10 +39,10 @@ Design decisions and their reasons: `docs/design.md`. Update it when a decision 
 ## The rules that matter
 
 - **No prebuilt shapes, fills, gradients, or scatter helpers** in the engine or the script vocabulary. The vocabulary is physics, senses, and raw randomness; the script author draws every form.
-- **Determinism.** Every random choice comes from `src/random/rng.ts` seeded by the canvas seed and a counter; never `Math.random` or the clock in engine code. Time budgets decide only whether a run finishes, never what lands on the canvas.
+- **Determinism.** Every random choice comes from `src/random/rng.ts` seeded by the canvas seed and a counter; never `Math.random` or the clock in engine code. Time budgets decide only whether a run finishes, never what lands on the canvas. `Math.sin`, `Math.exp`, `**`, `Math.hypot`, and their kin round differently across engines, so engine code calls `src/math/portable.ts` instead; `tests/math/portable.test.ts` fails on any other call.
 - **A vocabulary change touches three files together:** `src/script/prelude.ts` (the guest globals), `src/script/vocabulary.ts` (host validation and behavior), `src/script/vocabulary-dts.ts` (the declarations models read). `tests/script/vocabulary-dts.test.ts` fails when the declarations and the prelude's `define()` globals disagree. Validation messages name the function and field and say what to change.
 - **A run is atomic.** Anything a run writes to the canvas goes through `TileUndo.save` first (via `layStroke`'s `beforeWrite`), and any session state a run can change (brushes, palette, stroke counter) is restored on rollback and revert.
-- **Journal format changes bump the header `version`** in `src/journal/journal.ts`. Replay must stay byte-identical for journals the engine still accepts: after a change to the kernel, the session, or the sandbox, replay every `examples/*/journal.jsonl` and compare the PNG and GIF with the committed ones.
+- **Journal format changes bump the header `version`** in `src/journal/journal.ts`. Replay must reproduce the same pixels for journals the engine still accepts: after a change to the kernel, the session, or the sandbox, `scripts/check-replay.mjs` replays every `examples/*/journal.jsonl` and compares the pixels and GIF with the committed ones.
 - **Host functions run outside the interrupt.** The vocabulary asks `halted()` before every host call, so a new host function is covered once it is in `RunSession.hostFunctions`. A call whose cost scales with its arguments also needs a bound checked before the work starts (as `stroke` bounds path points and length) or a `stopped()` poll inside the work (as `layStroke` polls every `POLL_PX`). Anything a script can make the host keep across calls needs a cap (as names have `MAX_NAMES`): the heap cap covers only the script's own memory.
 - **Every argument is checked where it enters,** from a script or from a `Painting` method, with the helpers in `src/arguments.ts`.
 - **Generated files:** `CHANGELOG.md` (from `changelog/`). Regenerate with `bun run changelog:build`; never hand-edit.

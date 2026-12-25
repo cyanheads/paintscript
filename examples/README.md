@@ -1,6 +1,6 @@
 # Examples
 
-Each folder holds the passage scripts for one painting, the finished `painting.png`, the `journal.jsonl` that replays it with `paintscript replay`, and a `timelapse.gif` of it being made. The command under each painting repaints it from the repo root, byte for byte. Node and Bun produce the same pixels and GIFs. Their PNG compression can differ.
+Each folder holds the passage scripts for one painting, the finished `painting.png`, the `journal.jsonl` that replays it with `paintscript replay`, and a `timelapse.gif` of it being made. The command under each painting repaints it from the repo root. Node and Bun produce the same pixels and GIFs. PNG compression can differ between runtimes and their versions.
 
 ## Kingfisher
 

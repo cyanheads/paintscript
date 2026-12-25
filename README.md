@@ -5,7 +5,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/license-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![npm](https://img.shields.io/npm/v/paintscript?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/paintscript) [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-1.4-f9f1e1.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/license-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![npm](https://img.shields.io/npm/v/paintscript?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/paintscript) [![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-1.5-f9f1e1.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -196,14 +196,14 @@ The checkpoint is the number of committed runs. Pass `expectCheckpoint` and a ru
 | `logBytes` | 16,384 | run |
 | `undoBytes` | 512 MiB | painting; past it, reverts that far back replay the kept scripts instead |
 
-The time limit and `cancelled()` hold between vocabulary calls and inside a long stroke, as well as while the script computes. Replaying a journal holds each run to the same limits and throws `budget_exceeded` naming the one to raise. A painting keeps up to 1,000 names each for brushes, colors and helpers. Saved helper sources together can take up to 524,288 UTF-16 code units.
+The time limit and `cancelled()` hold between vocabulary calls, inside a long stroke, and while the script computes. A single long built-in call, such as a sort of a huge array, stops the run only when it returns. Replaying a journal holds each run to the same limits and throws `budget_exceeded` naming the one to raise. A painting keeps up to 1,000 names each for brushes, colors and helpers. Saved helper sources together can take up to 524,288 UTF-16 code units.
 
 ## CLI
 
 | Command | What it does |
 |:---|:---|
 | `paintscript run <script.js>... --out <png>` | Run each file as one passage, in order, on one canvas. `--from <journal.jsonl>` (replay history without time or stroke limits, then apply normal limits to new passages), `--journal`, `--timelapse`, `--views <dir>` (save `show()` views as PNG), `--width`, `--height`, `--ground`, `--texture`, `--seed`, `--reference <png>`, `--fit`, `--surface` |
-| `paintscript replay <journal.jsonl> --out <png>` | Replay a journal on a fresh canvas with the size, ground, texture, surface, and seed it records, with no time or stroke limit. `--timelapse`; `--reference` for a journal painted against one |
+| `paintscript replay <journal.jsonl> --out <png>` | Replay a journal on a fresh canvas with the size, ground, texture, surface, and seed it records, with no time or stroke limit. `--timelapse`; `--reference` for a journal painted against one. A journal from another engine version can come out differently, and the command names the version that repaints it exactly |
 | `paintscript vocabulary` | Print the script API as TypeScript declarations |
 
 Exit codes: `0` done, `1` a passage didn't complete (nothing from it was kept), `2` bad arguments or input.
@@ -233,6 +233,7 @@ Runs on Node ≥22 and Bun. The sandbox is QuickJS compiled to WebAssembly, so t
 | `src/journal/` · `src/timelapse/` | JSON Lines record and replay; the timelapse GIF |
 | `src/image/` | PNG and GIF codecs |
 | `src/random/` | The seeded generator every random choice comes from |
+| `src/math/` | Sine, powers, logarithms, and the like that give the same bits on every engine |
 | `src/cli/` | The `paintscript` command |
 | `docs/design.md` | How the engine works and why it was built that way |
 
@@ -242,8 +243,8 @@ Runs on Node ≥22 and Bun. The sandbox is QuickJS compiled to WebAssembly, so t
 bun install
 bun run check   # typecheck, Biome with zero warnings, tests, changelog sync
 bun run lint:packaging  # rebuild dist and check the npm package
-bun scripts/check-replay.mjs   # compare all example PNGs and GIFs
-node scripts/check-replay.mjs  # compare decoded pixels and GIF bytes
+bun scripts/check-replay.mjs   # replay every example and compare its pixels and GIF
+node scripts/check-replay.mjs  # the same check on Node
 ```
 
 - The vocabulary lives in three files that change together: `src/script/prelude.ts`, `src/script/vocabulary.ts`, and `src/script/vocabulary-dts.ts`. A test fails if the declarations and the prelude disagree.
