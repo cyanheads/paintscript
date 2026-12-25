@@ -43,7 +43,7 @@ type BrushType = 'flat' | 'round' | 'filbert' | 'fan' | 'splayed' | 'soft' | 'kn
 
 interface BrushSpec {
   type: BrushType;
-  /** px, from 0.5 to the canvas's long side. */
+  /** px, from 0.5 to the canvas's long side. How much of it a round, soft, or filbert brush covers depends on pressure: see StrokeOptions. A line under about 3 px spreads in strong wet color; dry() first to keep it fine. */
   width: number;
   /** 0–1. Stiffer bristles pick up less wet paint. Default 0.6 (knife 1). */
   stiffness?: number;
@@ -79,7 +79,14 @@ interface StrokeOptions {
   paint?: PaintKind;
   /** Paint on the brush, 0–1. Below about 0.4 the brush runs dry and skips across the canvas weave; for a thin, even film (a glaze), keep load up and raise thinner. Default 0.7. */
   load?: number;
-  /** Pressure where a point gives none, 0–1. Near 0 thins round, soft, and filbert brushes to a point. Default 0.7. */
+  /**
+   * Pressure where a point gives none, 0–1. Default 0.7. Round, soft, and filbert brushes
+   * thin to a point near 0. Share of the brush's width an opaque stroke covers, in % at load 1:
+   *   pressure  0.1  0.2  0.3  0.5  0.7    1
+   *   round      15   33   49   69   78   94
+   *   soft        8   22   38   58   68   85
+   *   filbert    28   59   74   79   86   94
+   */
   pressure?: number;
   /** Solvent in the paint, 0–1: a leaner, more transparent film that picks up more. Default 0. */
   thinner?: number;
@@ -141,7 +148,7 @@ declare function dry(region?: Region): void;
 declare function at(x: number, y: number): Color;
 /** Lit pixel as #rrggbb on the painting's surface, rounded and clamped like at(). */
 declare function lit(x: number, y: number): string;
-/** Wet paint volume at a point: 0 is dry; a fresh full-load stroke leaves about 0.2. */
+/** Wet paint volume at a point: 0 is dry; a fresh full-load stroke leaves about 0.5, a knife 0.8. */
 declare function wet(x: number, y: number): number;
 /** Surface height at a point: weave plus dried and wet paint (weave peaks near 0.1). */
 declare function height(x: number, y: number): number;
