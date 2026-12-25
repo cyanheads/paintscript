@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { TEXTURES } from '../canvas/canvas.js';
+import { describeSpectrum } from '../color/color.js';
 import { NB } from '../color/spectrum.js';
 import { PaintscriptError } from '../errors.js';
 import { checkImage, Painting, type PaintingLimits, sha256 } from '../painting/painting.js';
@@ -21,7 +22,10 @@ const HeaderSchema = z.object({
   engine: z.string(),
   width: z.int().positive(),
   height: z.int().positive(),
-  ground: z.object({ hex: z.string(), bands: z.array(z.number()).length(NB) }),
+  ground: z.object({
+    hex: z.string().regex(/^#[0-9a-f]{6}$/),
+    bands: z.array(z.number()).length(NB),
+  }),
   texture: z.enum(TEXTURES),
   surface: z.enum(SURFACES),
   seed: z.int().min(0).max(0xffffffff),
@@ -142,10 +146,13 @@ export async function openJournal(
         `The reference image given (${image.width}×${image.height}) is not the ${h.reference.width}×${h.reference.height} image this journal was painted against (sha256 ${h.reference.sha256}).`,
       );
   }
+  // An engine that maps spectra differently wrote bands that mean another color here.
+  const { hex, bands } = h.ground;
+  const ground = describeSpectrum(bands).hex === hex ? { bands } : hex;
   return Painting.create({
     width: h.width,
     height: h.height,
-    ground: { bands: h.ground.bands },
+    ground,
     texture: h.texture,
     surface: h.surface,
     seed: h.seed,

@@ -71,6 +71,21 @@ describe('journal', () => {
     expect(journalOf(p).runs).toHaveLength(2);
   });
 
+  it('keeps the ground color of a journal whose bands an earlier engine wrote', async () => {
+    const { header } = journalOf(await painted());
+    // the bands 0.4.0 recorded for this hex, which this engine reads as #00588f
+    const bands = [
+      0.250346, 0.262251, 0.216235, 0.103095, 0.0602568, 0.0303206, 0.0270789, 0.0289195,
+    ];
+    const old = await replayJournal({
+      header: { ...header, engine: '0.4.0', ground: { hex: '#2b4f8c', bands } },
+      runs: [],
+    });
+    expect(old.ground.hex).toBe('#2b4f8c');
+    const own = await replayJournal({ header, runs: [] });
+    expect(own.ground.bands).toEqual(header.ground.bands);
+  });
+
   it('names the line and the field of a journal it cannot read', () => {
     const good =
       '{"type":"paintscript","version":1,"engine":"0.1.0","width":10,"height":10,"ground":{"hex":"#000000","bands":[0,0,0,0,0,0,0,0]},"texture":"smooth","surface":"satin","seed":1,"pxPerMm":4}';
@@ -80,6 +95,7 @@ describe('journal', () => {
       ['not json', /line 1: not valid JSON/],
       [good.replace('"seed":1', '"seed":-1'), /line 1: seed: /],
       [good.replace(',"surface":"satin"', ''), /line 1: surface: /],
+      [good.replace('#000000', 'black'), /line 1: ground.hex: /],
       [`${good}\n${run(2)}`, /line 2: run must be 1 \(got 2\)/],
       [`${good}\n${run(1)}\n{"run":2}`, /line 3: code: /],
     ];

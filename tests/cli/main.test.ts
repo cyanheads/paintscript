@@ -125,6 +125,32 @@ describe('paintscript', () => {
     expect(conflict.err).toContain('--width cannot be used with --from');
   });
 
+  it('names the engine that repaints an older journal exactly', async () => {
+    const f = (n: string) => join(dir, n);
+    const size = ['--width', '120', '--height', '80'];
+    await cli('run', f('a.js'), '--out', f('own.png'), '--journal', f('own.jsonl'), ...size);
+    const text = await readFile(f('own.jsonl'), 'utf8');
+    const painted = async (engine: string) => {
+      const path = f('other.jsonl');
+      await writeFile(path, text.replace(/"engine":"[^"]*"/, `"engine":${JSON.stringify(engine)}`));
+      return path;
+    };
+    for (const command of [
+      ['replay', await painted('0.3.0')],
+      ['run', f('b.js'), '--from', await painted('0.3.0')],
+    ]) {
+      const { code, err } = await cli(...command, '--out', f('other.png'));
+      expect(code).toBe(0);
+      expect(err).toContain('painted by engine 0.3.0');
+      expect(err).toContain('npx paintscript@0.3.0');
+    }
+    // a journal can come from anyone, so only a version number goes into a command to copy
+    const odd = await cli('replay', await painted('0.3.0; echo hi'), '--out', f('other.png'));
+    expect(odd.err).toContain('may not match');
+    expect(odd.err).not.toContain('npx');
+    expect((await cli('replay', f('own.jsonl'), '--out', f('own.png'))).err).toBe('');
+  });
+
   it('exempts only the journal history from the clock on --from', async () => {
     const file = (name: string) => join(dir, name);
     const saved = file('history.jsonl');

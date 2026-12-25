@@ -172,10 +172,7 @@ async function runCommand(files: string[], v: Values, io: CliIo): Promise<number
       if (v[flag] !== undefined)
         return usage(io, `--${flag} cannot be used with --from (the journal sets canvas options)`);
     const base = parseJournal(await readFile(v.from, 'utf8'));
-    if (base.header.engine !== VERSION)
-      io.err(
-        `paintscript: this journal was painted by engine ${base.header.engine}; replaying under ${VERSION} may not match\n`,
-      );
+    checkEngine(io, base);
     painting = await openJournal(base, reference ? { reference } : {});
     for (const run of base.runs) replayForCli(painting, run);
     io.out(
@@ -222,10 +219,7 @@ async function replayCommand(files: string[], v: Values, io: CliIo): Promise<num
   if (files.length !== 1) return usage(io, 'replay takes one journal file');
   if (!v.out) return usage(io, 'replay needs --out <painting.png>');
   const journal = parseJournal(await readFile(files[0]!, 'utf8'));
-  if (journal.header.engine !== VERSION)
-    io.err(
-      `paintscript: this journal was painted by engine ${journal.header.engine}; replaying under ${VERSION} may not match\n`,
-    );
+  checkEngine(io, journal);
   const reference = v.reference ? decodePng(await readFile(v.reference)) : undefined;
   const painting = await replayJournal(journal, {
     limits: REPLAY_LIMITS,
@@ -236,6 +230,18 @@ async function replayCommand(files: string[], v: Values, io: CliIo): Promise<num
   io.out(`wrote ${v.out}\n`);
   if (v.timelapse) await timelapse(io, v.timelapse, journal, reference);
   return 0;
+}
+
+/** Warn when another engine version painted the journal, naming the command that repaints it exactly. */
+function checkEngine(io: CliIo, { header: { engine } }: Journal) {
+  if (engine === VERSION) return;
+  // a journal can come from anyone, so only a plain version number goes into a command to copy
+  const exact = /^\d+\.\d+\.\d+$/.test(engine)
+    ? `; for the original, replay it with npx paintscript@${engine}`
+    : '';
+  io.err(
+    `paintscript: this journal was painted by engine ${engine}; replaying under ${VERSION} may not match${exact}\n`,
+  );
 }
 
 async function timelapse(
