@@ -45,9 +45,33 @@ export type ScriptOutcome =
   | { kind: 'interrupted' }
   | { kind: 'out_of_memory' };
 
+/** The outcome when the stack runs out on the host's side of the boundary, in the words the guest uses for its own. */
+export const STACK_OVERFLOW: ScriptOutcome = {
+  kind: 'error',
+  message: 'RangeError: Maximum call stack size exceeded',
+};
+
+/** Whether `err` is the host's own stack running out. */
+export function isStackOverflow(err: unknown): boolean {
+  return err instanceof RangeError && /call stack/i.test(err.message);
+}
+
 /** Run a script to completion, an uncaught error, an interrupt, or the memory cap. */
 export function runScript(module: WebAssembly.Module, run: ScriptRun): ScriptOutcome {
-  const vm = newRuntime(module, run);
+  try {
+    return execute(newRuntime(module, run), run);
+  } catch (err) {
+    /**
+     * A caller already deep in its own stack can run out before the guest reaches its
+     * cap. The overflow unwinds the WASM frames mid-operation, so the instance is
+     * unusable, but it belongs to this run alone and is dropped with it.
+     */
+    if (isStackOverflow(err)) return STACK_OVERFLOW;
+    throw err;
+  }
+}
+
+function execute(vm: ReturnType<typeof newRuntime>, run: ScriptRun): ScriptOutcome {
   const { q } = vm;
   if (run.memoryBytes <= q.qjs_get_allocated_size()) return { kind: 'out_of_memory' };
   q.qjs_set_memory_limit(Math.min(run.memoryBytes, 0xffffffff));

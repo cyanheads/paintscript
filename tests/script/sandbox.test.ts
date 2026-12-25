@@ -143,9 +143,25 @@ describe('runScript', () => {
     expect(outcome).toEqual({ kind: 'out_of_memory' });
   });
 
-  it('reports deep recursion as a script error, not a host crash', () => {
-    const { outcome } = run('function f(n) { return f(n + 1); }\nf(0);');
-    expect(outcome).toMatchObject({ kind: 'error', message: expect.stringMatching(/^RangeError/) });
+  it.each([
+    ['recursion', 'function f(n) { return f(n + 1) + 1; }\nf(0);'],
+    ['recursion through host calls', 'function f(n) { echo(n); return f(n + 1) + 1; }\nf(0);'],
+    ['a deeply nested source', `const a = ${'['.repeat(20_000)}${']'.repeat(20_000)};`],
+    ['a deeply nested argument', 'let a = []; for (let i = 0; i < 1e5; i++) a = [a];\necho(a);'],
+    ['a deeply nested string', 'let a = []; for (let i = 0; i < 1e5; i++) a = [a];\nString(a);'],
+    ['JSON.parse', 'JSON.parse("[".repeat(1e5) + "]".repeat(1e5));'],
+  ])('reports a stack overflow from %s as a script error, not a host crash', (_, code) => {
+    expect(run(code).outcome).toMatchObject({
+      kind: 'error',
+      message: expect.stringMatching(/^RangeError/),
+    });
+  });
+
+  it('runs into its own stack limit before the host does, so the error has a line', () => {
+    expect(run('0;\nfunction f(n) { return f(n + 1) + 1; }\nf(0);').outcome).toMatchObject({
+      message: expect.stringMatching(/^RangeError/),
+      line: 2,
+    });
   });
 
   it('finishes async work and reports its rejection', () => {

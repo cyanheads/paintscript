@@ -14,6 +14,12 @@ type Exports = ReturnType<QuickJS['_getExports']>;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const unavailable = () => 52; // WASI ENOSYS
+/**
+ * Guest stack cap. The guest has to reach its own limit, which it reports as a
+ * `RangeError`, before its WASM frames use up the host's stack: at 512 KiB, plain
+ * recursion overflows Node's default stack and escapes the sandbox as a host error.
+ */
+const MAX_STACK_BYTES = 256 * 1024;
 
 interface Runtime {
   evaluate: (code: string, filename: string) => number;
@@ -59,7 +65,7 @@ export function newRuntime(module: WebAssembly.Module, run: ScriptRun): Runtime 
   const q = instance.exports as WebAssembly.Exports & Exports;
   q._initialize();
   if (q.qjs_init() !== 0) throw new Error('QuickJS failed to initialize');
-  q.qjs_set_max_stack_size(512 * 1024);
+  q.qjs_set_max_stack_size(MAX_STACK_BYTES);
 
   const global = q.qjs_get_global();
   const functions = q.qjs_new_object();
