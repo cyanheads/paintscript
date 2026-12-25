@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-25 · ⚠️ Breaking · 🛡️ Security
+
+Fine lines come out as wide as the brush asks, short strokes keep their footprint, neutral mixes read grey and Bun and Node paint the same pixels. Scripts paint differently from 0.4.0.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-13 · ⚠️ Breaking
 
 Save brushwork for later passages, skim dried ridges and compare a painting with its reference. Replays match across Bun and Node on all six examples.
