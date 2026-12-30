@@ -169,7 +169,7 @@ await writeFile('painting.gif', film.bytes);
 | `journalOf` · `formatJournal` · `parseJournal` | The painting's record as JSON Lines |
 | `openJournal` · `replayJournal` | A fresh painting from a journal's settings, or with all its runs replayed, each held to the `limits` you pass |
 | `renderTimelapse(journal, options)` | Film a journal as a looping GIF |
-| `encodePng` · `decodePng` | PNG files to and from `RgbImage`; decodes up to 8192 × 8192 px |
+| `encodePng` · `decodePng` | PNG files to and from `RgbImage`; decodes any non-interlaced PNG up to 8192 × 8192 px, transparency over white |
 | `VOCABULARY_DTS` | The script API as TypeScript declarations, for a model's prompt |
 
 Caller mistakes throw `PaintscriptError` with a stable `code` (`invalid_options`, `invalid_journal`, `budget_exceeded`, `reference_mismatch`, `canvas_changed`, …). Script failures never throw; they come back as a run status.
@@ -196,7 +196,7 @@ The checkpoint is the number of committed runs. Pass `expectCheckpoint` and a ru
 | `logBytes` | 16,384 | run |
 | `undoBytes` | 512 MiB | painting; past it, reverts that far back replay the kept scripts instead |
 
-The time limit and `cancelled()` hold between vocabulary calls, inside a long stroke, and while the script computes. A single long built-in call, such as a sort of a huge array, stops the run only when it returns. Replaying a journal holds each run to the same limits and throws `budget_exceeded` naming the one to raise. A painting keeps up to 1,000 names each for brushes, colors and helpers. Saved helper sources together can take up to 524,288 UTF-16 code units.
+The time limit and `cancelled()` hold between vocabulary calls, inside a long stroke, and while the script computes. A single long built-in call, such as joining a huge array, stops the run only when it returns. Replaying a journal holds each run to the same limits and throws `budget_exceeded` naming the one to raise. A painting keeps up to 1,000 names each for brushes, colors and helpers. Saved helper sources together can take up to 524,288 UTF-16 code units.
 
 ## CLI
 
@@ -206,7 +206,7 @@ The time limit and `cancelled()` hold between vocabulary calls, inside a long st
 | `paintscript replay <journal.jsonl> --out <png>` | Replay a journal on a fresh canvas with the size, ground, texture, surface, and seed it records, with no time or stroke limit. `--timelapse`; `--reference` for a journal painted against one. A journal from another engine version can come out differently, and the command names the version that repaints it exactly |
 | `paintscript vocabulary` | Print the script API as TypeScript declarations |
 
-Exit codes: `0` done, `1` a passage didn't complete (nothing from it was kept), `2` bad arguments or input.
+Missing output folders are created. Exit codes: `0` done, `1` a passage didn't complete (nothing from it was kept), `2` bad arguments, or a file that can't be read or written.
 
 ## Install
 
