@@ -59,12 +59,15 @@ export const PRELUDE = `(() => {
     edge: (x, y) => call('refEdge', [x, y]),
   }));
 
+  // an Error keeps its message where JSON does not look, and would print as {}
+  const errorsAsText = (k, v) => (v instanceof Error ? String(v) : replacer(k, v));
   const text = (v) => {
     if (typeof v === 'string') return v;
     if (typeof v === 'number' || typeof v === 'boolean' || v === undefined || v === null) return String(v);
     if (typeof v === 'bigint') return v + 'n';
     if (typeof v === 'function') return '[function ' + (v.name || 'anonymous') + ']';
-    try { return JSON.stringify(v, replacer) ?? String(v); } catch { return String(v); }
+    if (v instanceof Error) return String(v);
+    try { return JSON.stringify(v, errorsAsText) ?? String(v); } catch { return String(v); }
   };
   const log = (...values) => { H.log(JSON.stringify([values.map(text).join(' ')])); };
   define('log', log);

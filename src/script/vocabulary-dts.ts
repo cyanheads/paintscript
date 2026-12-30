@@ -206,7 +206,7 @@ interface ShowOptions {
 declare function show(options?: ShowOptions): void;
 declare function show(region: Region | null | undefined, options?: ShowOptions): void;
 
-/** Add a line of text to the run's result (values joined by spaces; objects as JSON). console.log is the same. */
+/** Add a line of text to the run's result (values joined by spaces; objects as JSON, errors as their name and message). console.log is the same. */
 declare function log(...values: unknown[]): void;
 
 /** Seeded uniform random: [0, 1), [0, max), or [min, max). */
