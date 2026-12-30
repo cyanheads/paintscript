@@ -308,14 +308,15 @@ function drawGrid(
       rgb[o + k] = Math.round(v + (target - v) * a);
     }
   };
-  for (let gx = Math.ceil(region.x / step) * step; gx < region.x + region.w; gx += step) {
-    const ox = Math.round((gx - region.x) * scale);
+  // count lines, not px: a fractional step's multiples drift off a whole number of steps
+  for (let n = Math.ceil(region.x / step); n * step < region.x + region.w; n++) {
+    const ox = Math.round((n * step - region.x) * scale);
     if (ox < 0 || ox >= w) continue;
-    for (let oy = 0; oy < h; oy++) line((oy * w + ox) * 3, (gx / step) % 5 === 0);
+    for (let oy = 0; oy < h; oy++) line((oy * w + ox) * 3, n % 5 === 0);
   }
-  for (let gy = Math.ceil(region.y / step) * step; gy < region.y + region.h; gy += step) {
-    const oy = Math.round((gy - region.y) * scale);
+  for (let n = Math.ceil(region.y / step); n * step < region.y + region.h; n++) {
+    const oy = Math.round((n * step - region.y) * scale);
     if (oy < 0 || oy >= h) continue;
-    for (let ox = 0; ox < w; ox++) line((oy * w + ox) * 3, (gy / step) % 5 === 0);
+    for (let ox = 0; ox < w; ox++) line((oy * w + ox) * 3, n % 5 === 0);
   }
 }
