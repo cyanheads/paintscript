@@ -1,6 +1,6 @@
 /**
- * @fileoverview PNG encode (8-bit RGB) and decode (8- and 16-bit gray, gray+alpha,
- * RGB, RGBA, and palette; non-interlaced) with node:zlib and no other dependency.
+ * @fileoverview PNG encode (8-bit RGB) and decode (every color type and bit depth,
+ * non-interlaced) with node:zlib and no other dependency.
  * @module image/png
  */
 
@@ -85,13 +85,23 @@ export function encodePng(image: RgbImage): Uint8Array {
   ]);
 }
 
+/** Samples per pixel and the bit depths PNG allows, by the header's color type. */
+const COLOR_TYPES = new Map<number, { channels: number; depths: readonly number[] }>([
+  [0, { channels: 1, depths: [1, 2, 4, 8, 16] }], // gray
+  [2, { channels: 3, depths: [8, 16] }], // RGB
+  [3, { channels: 1, depths: [1, 2, 4, 8] }], // palette
+  [4, { channels: 2, depths: [8, 16] }], // gray + alpha
+  [6, { channels: 4, depths: [8, 16] }], // RGBA
+]);
+
 function invalidImage(why: string): PaintscriptError {
   return new PaintscriptError('invalid_image', `Not a readable PNG: ${why}.`);
 }
 
 /**
- * Decode PNG bytes to 8-bit RGB. Alpha is composited over white. Throws `invalid_image`
- * for a file it cannot read or one larger than 8192 × 8192 px.
+ * Decode PNG bytes to 8-bit RGB. Transparency, whether an alpha channel, palette alpha, or
+ * one color marked transparent, is composited over white. Throws `invalid_image` for a file
+ * it cannot read, an interlaced one, or one larger than 8192 × 8192 px.
  */
 export function decodePng(bytes: Uint8Array): RgbImage {
   if (bytes.length < 8 || SIGNATURE.some((b, i) => bytes[i] !== b))
@@ -125,18 +135,30 @@ export function decodePng(bytes: Uint8Array): RgbImage {
     else if (type === 'IEND') break;
     o += 12 + len;
   }
-  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
-  if (width === 0 || height === 0 || channels === undefined)
-    throw invalidImage('unsupported header');
-  if (colorType === 3 ? depth !== 8 : depth !== 8 && depth !== 16)
-    throw invalidImage(`bit depth ${depth} with color type ${colorType} is not supported`);
+  const format = COLOR_TYPES.get(colorType);
+  if (width === 0 || height === 0 || !format) throw invalidImage('unsupported header');
+  const { channels, depths } = format;
+  if (!depths.includes(depth))
+    throw invalidImage(`bit depth ${depth} is not valid with color type ${colorType}`);
   if (colorType === 3 && !palette) throw invalidImage('palette image without a PLTE chunk');
   if (width * height > MAX_PIXELS)
     throw invalidImage(
       `it is ${width}×${height} px, and at most ${MAX_PIXELS} px (8192 × 8192) are read; scale it down`,
     );
-  const bpp = channels * (depth / 8);
-  const stride = width * bpp;
+  const top = (1 << depth) - 1;
+  /** The one gray or RGB color drawn as transparent, at the file's depth. */
+  let clear: number[] | undefined;
+  if (trns && (colorType === 0 || colorType === 2)) {
+    if (trns.length !== channels * 2) throw invalidImage('malformed tRNS chunk');
+    const key = trns;
+    clear = Array.from(
+      { length: channels },
+      (_, ch) => ((key[ch * 2]! << 8) | key[ch * 2 + 1]!) & top,
+    );
+  }
+  // row filters work on whole bytes, at least one back
+  const bpp = Math.max(1, (channels * depth) / 8);
+  const stride = Math.ceil((width * channels * depth) / 8);
   let raw: Uint8Array;
   try {
     // never inflate past what the header describes
@@ -151,6 +173,14 @@ export function decodePng(bytes: Uint8Array): RgbImage {
   const cur = new Uint8Array(stride);
   const prev = new Uint8Array(stride);
   const rgb = new Uint8Array(width * height * 3);
+  /** Sample `n` of the current row, at the file's depth. */
+  const sample = (n: number) => {
+    if (depth === 8) return cur[n]!;
+    if (depth === 16) return (cur[n * 2]! << 8) | cur[n * 2 + 1]!;
+    const bit = n * depth;
+    return (cur[bit >> 3]! >> (8 - depth - (bit & 7))) & top;
+  };
+  const toByte = (v: number) => (depth === 16 ? v >> 8 : (v * 255) / top);
   for (let y = 0; y < height; y++) {
     const filter = raw[y * (stride + 1)]!;
     const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
@@ -174,25 +204,23 @@ export function decodePng(bytes: Uint8Array): RgbImage {
       cur[x] = p & 0xff;
     }
     for (let x = 0; x < width; x++) {
-      const at = (ch: number) => cur[x * bpp + ch * (depth / 8)]!;
+      const n = x * channels;
       let r: number;
       let g: number;
       let b: number;
       let alpha = 255;
       if (colorType === 3) {
-        const idx = cur[x]!;
+        const idx = sample(n);
         r = palette![idx * 3] ?? 0;
         g = palette![idx * 3 + 1] ?? 0;
         b = palette![idx * 3 + 2] ?? 0;
         alpha = trns?.[idx] ?? 255;
-      } else if (colorType === 0 || colorType === 4) {
-        r = g = b = at(0);
-        if (colorType === 4) alpha = at(1);
       } else {
-        r = at(0);
-        g = at(1);
-        b = at(2);
-        if (colorType === 6) alpha = at(3);
+        r = toByte(sample(n));
+        g = channels < 3 ? r : toByte(sample(n + 1));
+        b = channels < 3 ? r : toByte(sample(n + 2));
+        if (colorType >= 4) alpha = toByte(sample(n + channels - 1));
+        else if (clear?.every((v, ch) => sample(n + ch) === v)) alpha = 0;
       }
       const o = (y * width + x) * 3;
       const t = alpha / 255;
