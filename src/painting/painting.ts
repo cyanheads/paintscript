@@ -7,7 +7,7 @@
  * @module painting/painting
  */
 
-import { number, oneOf, point } from '../arguments.js';
+import { number, oneOf, point, string } from '../arguments.js';
 import type { BrushSpec } from '../brush/brush.js';
 import { Canvas, type PixelRect, TEXTURES, type Texture, unionRect } from '../canvas/canvas.js';
 import { type Color, type ColorInput, describeSpectrum, toSpectrum } from '../color/color.js';
@@ -367,7 +367,8 @@ export class Painting {
   /**
    * Run one script. A completed run commits (unless `dryRun`) and advances the
    * checkpoint; any other status leaves the painting as it was. Throws
-   * `canvas_changed` when `expectCheckpoint` doesn't match.
+   * `canvas_changed` when `expectCheckpoint` doesn't match, and `invalid_options` when
+   * the code or the label is not a string, since the journal has to carry both.
    */
   run(code: string, options: RunOptions = {}): RunResult {
     const previous = this.checkpoint;
@@ -587,6 +588,9 @@ export class Painting {
     finish: (session: RunSession, status: RunStatus, willCommit: boolean) => T,
   ): T {
     this.assertIdle();
+    const where = mode === 'run' ? 'run()' : 'replay()';
+    string(code, where, 'code', 'invalid_options');
+    if (options.label !== undefined) string(options.label, where, 'label', 'invalid_options');
     const before = this.before();
     const undo = new TileUndo(this.canvas);
     // the clock only decides whether a run may finish; it never reaches the painting

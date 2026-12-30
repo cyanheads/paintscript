@@ -73,6 +73,12 @@ export function optNumber(
   return o[key] == null ? undefined : number(o[key], where, key, min, max, code);
 }
 
+/** A string. */
+export function string(v: unknown, where: string, key: string, code: PaintscriptErrorCode): string {
+  if (typeof v !== 'string') fail(code, where, `${key} must be a string (got ${shown(v)})`);
+  return v;
+}
+
 /** One of `values`. */
 export function oneOf<T extends string>(
   v: unknown,

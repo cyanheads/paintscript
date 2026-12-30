@@ -219,6 +219,39 @@ describe('Painting.run', () => {
     expect(r.views[0]).toMatchObject({ scale: 5, image: { width: 100, height: 100 } });
   });
 
+  it('logs an error as its name and message', async () => {
+    const p = await make();
+    const r = p.run(`
+log('failed:', new TypeError('bad'));
+log({ why: new Error('inner'), n: 1 });
+try { stroke({ path: [[1, 1]], brush: 'nope' }) } catch (e) { console.error(e) }`);
+    expect(r.log.split('\n')).toEqual([
+      'failed: TypeError: bad',
+      '{"why":"Error: inner","n":1}',
+      'PaintscriptError: stroke(): no brush named "nope"; none are defined yet',
+      '',
+    ]);
+  });
+
+  it('refuses code and labels a journal could not carry', async () => {
+    const p = await make();
+    // what readFile returns without an encoding
+    const bytes = Buffer.from('log(1)') as unknown as string;
+    const label = 5 as unknown as string;
+    for (const [act, message] of [
+      [() => p.run(bytes), /^run\(\): code must be a string/],
+      [() => p.replay(bytes), /^replay\(\): code must be a string/],
+      [() => p.run('log(1)', { label }), /^run\(\): label must be a string \(got 5\)/],
+    ] as const)
+      expect(act).toThrow(
+        expect.objectContaining({
+          code: 'invalid_options',
+          message: expect.stringMatching(message),
+        }),
+      );
+    expect(p.checkpoint).toBe(0);
+  });
+
   it('keeps log lines up to the byte cap and says when it dropped more', async () => {
     const p = await make({ limits: { logBytes: 20 } });
     const r = p.run("log('one', { a: 1 }); console.log('two'); log('x'.repeat(30));");
@@ -341,6 +374,20 @@ describe('Painting.run', () => {
 });
 
 describe('Painting.view, at, and image', () => {
+  it('draws every fifth grid line stronger, at a fractional spacing too', async () => {
+    const p = await make({ texture: 'smooth' });
+    const plain = p.view().image.rgb;
+    const lined = p.view({ grid: 160 / 12 }).image.rgb;
+    // the row between the first two horizontal lines, one channel
+    const row = Array.from({ length: 160 }, (_, x) => {
+      const at = (160 * 5 + x) * 3;
+      return Math.abs(lined[at]! - plain[at]!);
+    });
+    const strongest = Math.max(...row);
+    expect(row.filter((change) => change > 0)).toHaveLength(12);
+    expect(row.flatMap((change, x) => (change === strongest ? [x] : []))).toEqual([0, 67, 133]);
+  });
+
   it('reject arguments they cannot use', async () => {
     const p = await make();
     const bad: (() => unknown)[] = [
