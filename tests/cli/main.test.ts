@@ -205,6 +205,50 @@ describe('paintscript', () => {
     expect(unsaved.out).toContain('2 show() views not saved; pass --views <dir>');
   });
 
+  it('creates the folders its output files go in', async () => {
+    const out = (name: string) => join(dir, 'made', name, 'file');
+    const size = ['--width', '120', '--height', '80'];
+    const journal = out('journal');
+    const run = await cli(
+      ...['run', join(dir, 'a.js'), '--out', out('png'), '--journal', journal],
+      ...['--timelapse', out('gif'), ...size],
+    );
+    expect(run).toMatchObject({ code: 0, err: '' });
+    const replay = await cli('replay', journal, '--out', out('again'));
+    expect(replay).toMatchObject({ code: 0, err: '' });
+    expect(await readFile(out('again'))).toEqual(await readFile(out('png')));
+  });
+
+  it('reads every script before it paints, and names a folder given as a file', async () => {
+    const missing = await cli('run', join(dir, 'a.js'), join(dir, 'gone.js'), '--out', 'x.png');
+    expect(missing).toEqual({
+      code: 2,
+      out: '',
+      err: `paintscript: no such file: ${join(dir, 'gone.js')}\n`,
+    });
+    expect(await cli('run', dir, '--out', 'x.png')).toEqual({
+      code: 2,
+      out: '',
+      err: `paintscript: ${dir} is a folder, not a file\n`,
+    });
+    const overFolder = await cli(
+      ...['run', join(dir, 'a.js'), '--out', dir, '--width', '120', '--height', '80'],
+    );
+    expect(overFolder.code).toBe(2);
+    expect(overFolder.err).toMatch(/^paintscript: EISDIR/);
+  });
+
+  it('refuses flags that would do nothing', async () => {
+    for (const flag of ['--journal', '--width', '--views'])
+      expect(await cli('replay', join(dir, 'j.jsonl'), '--out', 'x.png', flag, '9')).toMatchObject({
+        code: 2,
+        err: expect.stringContaining(`replay does not take ${flag}\n`),
+      });
+    expect(await cli('run', join(dir, 'a.js'), '--out', 'x.png', '--fit', 'contain')).toMatchObject(
+      { code: 2, err: expect.stringContaining('--fit needs --reference') },
+    );
+  });
+
   it('stops at a script error with the file, line, and column', async () => {
     const r = await cli(
       'run',

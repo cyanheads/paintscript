@@ -6,7 +6,7 @@
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { TEXTURES } from '../canvas/canvas.js';
 import { PaintscriptError } from '../errors.js';
@@ -117,8 +117,9 @@ export async function main(argv: readonly string[], io: CliIo = stdio): Promise<
       io.err(`paintscript: ${err.message}\n`);
       return 2;
     }
-    if (isNodeError(err) && err.code === 'ENOENT') {
-      io.err(`paintscript: no such file: ${err.path}\n`);
+    if (isSystemError(err)) {
+      const why = err.code === 'ENOENT' ? `no such file: ${err.path}` : err.message;
+      io.err(`paintscript: ${why}\n`);
       return 2;
     }
     throw err;
@@ -162,16 +163,26 @@ const FROM_CONFLICT_FLAGS = [
   'fit',
 ] as const;
 
+/** Every flag `replay` takes; the journal sets the rest. */
+const REPLAY_FLAGS: readonly string[] = ['out', 'timelapse', 'reference'];
+
 async function runCommand(files: string[], v: Values, io: CliIo): Promise<number> {
   if (!files.length) return usage(io, 'run needs at least one script file');
   if (!v.out) return usage(io, 'run needs --out <painting.png>');
-  const reference = v.reference ? decodePng(await readFile(v.reference)) : undefined;
-  let painting: Painting;
-  if (v.from !== undefined) {
+  if (v.from !== undefined)
     for (const flag of FROM_CONFLICT_FLAGS)
       if (v[flag] !== undefined)
         return usage(io, `--${flag} cannot be used with --from (the journal sets canvas options)`);
-    const base = parseJournal(await readFile(v.from, 'utf8'));
+  if (v.fit !== undefined && !v.reference) return usage(io, '--fit needs --reference <png>');
+  const reference = v.reference ? decodePng(await readInput(v.reference)) : undefined;
+  const scripts = await Promise.all(
+    files.map(async (file) => ({ file, code: (await readInput(file)).toString() })),
+  );
+  const base =
+    v.from === undefined ? undefined : parseJournal((await readInput(v.from)).toString());
+  await makeFolders(v.out, v.journal, v.timelapse);
+  let painting: Painting;
+  if (base) {
     checkEngine(io, base);
     painting = await openJournal(base, reference ? { reference } : {});
     for (const run of base.runs) replayForCli(painting, run);
@@ -195,11 +206,8 @@ async function runCommand(files: string[], v: Values, io: CliIo): Promise<number
     });
     io.out(`canvas ${painting.width}×${painting.height}, seed ${painting.seed}\n`);
   }
-  for (const file of files) {
-    const result = painting.run(await readFile(file, 'utf8'), {
-      label: basename(file),
-      defaultView: false,
-    });
+  for (const { file, code } of scripts) {
+    const result = painting.run(code, { label: basename(file), defaultView: false });
     report(io, file, result);
     await saveViews(io, v.views, file, result);
     if (result.status !== 'completed') return 1;
@@ -218,9 +226,12 @@ async function runCommand(files: string[], v: Values, io: CliIo): Promise<number
 async function replayCommand(files: string[], v: Values, io: CliIo): Promise<number> {
   if (files.length !== 1) return usage(io, 'replay takes one journal file');
   if (!v.out) return usage(io, 'replay needs --out <painting.png>');
-  const journal = parseJournal(await readFile(files[0]!, 'utf8'));
+  const extra = Object.keys(v).find((flag) => !REPLAY_FLAGS.includes(flag));
+  if (extra) return usage(io, `replay does not take --${extra}`);
+  const journal = parseJournal((await readInput(files[0]!)).toString());
   checkEngine(io, journal);
-  const reference = v.reference ? decodePng(await readFile(v.reference)) : undefined;
+  const reference = v.reference ? decodePng(await readInput(v.reference)) : undefined;
+  await makeFolders(v.out, v.timelapse);
   const painting = await replayJournal(journal, {
     limits: REPLAY_LIMITS,
     ...(reference && { reference }),
@@ -230,6 +241,24 @@ async function replayCommand(files: string[], v: Values, io: CliIo): Promise<num
   io.out(`wrote ${v.out}\n`);
   if (v.timelapse) await timelapse(io, v.timelapse, journal, reference);
   return 0;
+}
+
+/** Read an input file. Node's error for reading a folder leaves out which one, so name it. */
+async function readInput(path: string): Promise<Buffer> {
+  try {
+    return await readFile(path);
+  } catch (err) {
+    if (isSystemError(err) && err.code === 'EISDIR')
+      throw new PaintscriptError('invalid_options', `${path} is a folder, not a file`, {
+        cause: err,
+      });
+    throw err;
+  }
+}
+
+/** Create the folders output files go in. Runs before the painting, which a failed write would lose. */
+async function makeFolders(...paths: (string | undefined)[]) {
+  for (const path of paths) if (path) await mkdir(dirname(path), { recursive: true });
 }
 
 /** Warn when another engine version painted the journal, naming the command that repaints it exactly. */
@@ -325,6 +354,7 @@ function oneOf<T extends string>(key: string, value: string, allowed: readonly T
   return value as T;
 }
 
-function isNodeError(err: unknown): err is NodeJS.ErrnoException {
-  return err instanceof Error && 'code' in err;
+/** An error from the operating system, such as a file that is missing or cannot be written. */
+function isSystemError(err: unknown): err is NodeJS.ErrnoException {
+  return err instanceof Error && 'syscall' in err;
 }
