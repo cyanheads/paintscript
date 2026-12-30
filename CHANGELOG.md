@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.1](changelog/0.5.x/0.5.1.md) — 2026-12-30
+
+Errors log with their message, low-bit-depth and color-key PNGs decode, the CLI creates output folders, and the sandbox moves to QuickJS-NG 0.19.0 with its security fixes.
+
 ## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-25 · ⚠️ Breaking · 🛡️ Security
 
 Fine lines come out as wide as the brush asks, short strokes keep their footprint, neutral mixes read grey and Bun and Node paint the same pixels. Scripts paint differently from 0.4.0.
