@@ -1,5 +1,11 @@
 # paintscript
 
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run check`
+**Ships to:** npm, on release
+
 A TypeScript engine that simulates painting (8-band Kubelka–Munk paint from opaque body color to transparent washes, bristle-strand brushes, a wet film over a dry base, relief lighting) and runs model-written JavaScript against it in a WebAssembly sandbox. Published to npm as `paintscript` (unscoped; never add a scope on any surface). Apache-2.0; runs on Bun and Node ≥22.
 
 **Orientation:** this file is the behavioral layer; `README.md` has the API and CLI surface.
